@@ -18,18 +18,6 @@
         };
     };
 
-    fragment@1 {
-		target = <&spi1>;
-		__overlay__ {
-            spidev@0 {
-                status = "disabled";
-            };
-            spidev@1 {
-                status = "disabled";
-            };
-        };
-	};
-
     fragment@2 {
         target-path = "/";
         __overlay__ {
@@ -67,6 +55,8 @@
             #address-cells = <1>;
             #size-cells = <0>;
             status = "okay";
+            /* Shared SPI0 bus: display on CE0/GPIO8, touch on CE1/GPIO7. */
+            cs-gpios = <&gpio 8 GPIO_ACTIVE_LOW>, <&gpio 7 GPIO_ACTIVE_LOW>;
 
             ili9488: ili9488@0 {
                 compatible = "ili9488", "panel-mipi-dbi-spi";
@@ -74,15 +64,16 @@
                 spi-max-frequency = <32000000>;
                 dc-gpios    = <&gpio 24 GPIO_ACTIVE_HIGH>;
                 reset-gpios = <&gpio 25 GPIO_ACTIVE_HIGH>;
+                backlight = <&backlight_gpio>;
                 /* write-only; */
                 format = "b6x2g6x2r6x2";
 
-                width-mm  = <35>;
-                height-mm = <28>;
+                width-mm  = <86>;
+                height-mm = <56>;
 
                 panel-timing {
-                    hactive     = <320>;
-                    vactive     = <480>;
+                    hactive     = <480>;
+                    vactive     = <320>;
                     hback-porch = <0>;
 					vback-porch = <0>;
 
@@ -97,16 +88,15 @@
     };
 
     fragment@5 {
-        target = <&spi1>;
+        target = <&spi0>;
         __overlay__ {
             #address-cells = <1>;
             #size-cells = <0>;
             status = "okay";
-            cs-gpios = <&gpio 16 GPIO_ACTIVE_LOW>;
 
-            ads7846: ads7846@0 {
+            ads7846: ads7846@1 {
                 compatible = "ti,ads7846";
-                reg = <0>;
+                reg = <1>;
                 pinctrl-names = "default";
                 pinctrl-0 = <&ads7846_pins>;
                 spi-max-frequency = <2000000>;
@@ -124,5 +114,5 @@
             };
         };
     };
-};
 
+};

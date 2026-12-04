@@ -4,10 +4,10 @@
 #
 # Examples:
 #   bash scripts/build.sh rpi0_2w base
-#   bash scripts/build.sh rpi0_2w fb-painter
-#   bash scripts/build.sh rpi0_2w fb-painter menuconfig
-#   bash scripts/build.sh rpi0_2w fb-painter linux-menuconfig
-#   bash scripts/build.sh rpi0_2w fb-painter python-fb-painter-rebuild
+#   bash scripts/build.sh rpi0_2w fb_painter
+#   bash scripts/build.sh rpi0_2w fb_painter menuconfig
+#   bash scripts/build.sh rpi0_2w fb_painter linux-menuconfig
+#   bash scripts/build.sh rpi0_2w fb_painter python-fb-painter-rebuild
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,13 +23,13 @@ if [ -z "${BOARD}" ] || [ -z "${PROJECT}" ]; then
     echo "Usage: $0 <board> <project> [make-target]"
     echo ""
     echo "  Boards:   rpi0_2w"
-    echo "  Projects: base, fb-painter"
+    echo "  Projects: base, fb_painter"
     echo ""
     echo "  Examples:"
     echo "    $0 rpi0_2w base"
-    echo "    $0 rpi0_2w fb-painter"
-    echo "    $0 rpi0_2w fb-painter menuconfig"
-    echo "    $0 rpi0_2w fb-painter python-fb-painter-rebuild"
+    echo "    $0 rpi0_2w fb_painter"
+    echo "    $0 rpi0_2w fb_painter menuconfig"
+    echo "    $0 rpi0_2w fb_painter python-fb-painter-rebuild"
     exit 1
 fi
 
@@ -92,6 +92,25 @@ fi
 echo "[build] Linux build dir:"
 echo "  ${LINUX_BUILD_DIR}"
 
+# Build profile overlays from their source before the post-image hook runs.
+# Buildroot's linux-dtbs target may not notice edits to board-local .dtso files.
+if compgen -G "${PROFILE_DIR}/dts/*.dtso" > /dev/null; then
+    DTC="${OUT_DIR}/host/bin/dtc"
+    if [ ! -x "${DTC}" ]; then
+        echo "[build] ERROR: dtc not found at ${DTC}"
+        exit 1
+    fi
+    mkdir -p "${OUT_DIR}/images"
+    for overlay in "${PROFILE_DIR}/dts/"*.dtso; do
+        overlay_name="$(basename "${overlay%.dtso}")"
+        preprocessed="${OUT_DIR}/build/${overlay_name}.pre.dts"
+        cpp -nostdinc -I "${LINUX_BUILD_DIR}/include" -undef -x assembler-with-cpp \
+            "${overlay}" > "${preprocessed}"
+        "${DTC}" -@ -I dts -O dtb \
+            -o "${OUT_DIR}/images/${overlay_name}.dtbo" "${preprocessed}"
+    done
+fi
+
 #
 # Install firmware into kernel firmware dir
 #
@@ -100,16 +119,32 @@ if compgen -G "${PROFILE_DIR}/rootfs-overlay/lib/firmware/*.bin" > /dev/null; th
 
     mkdir -p "${LINUX_BUILD_DIR}/firmware"
 
-    cp \
-        "${PROFILE_DIR}/rootfs-overlay/lib/firmware/"*.bin \
-        "${LINUX_BUILD_DIR}/firmware/"
-    
-    rm -f "${LINUX_BUILD_DIR}/.stamp_built"
+    firmware_changed=0
+    for firmware in "${PROFILE_DIR}/rootfs-overlay/lib/firmware/"*.bin; do
+        target_firmware="${LINUX_BUILD_DIR}/firmware/$(basename "${firmware}")"
+        if ! cmp -s "${firmware}" "${target_firmware}"; then
+            cp "${firmware}" "${target_firmware}"
+            firmware_changed=1
+        fi
+    done
+
+    if [ "${firmware_changed}" -eq 1 ]; then
+        rm -f "${LINUX_BUILD_DIR}/.stamp_built"
+    fi
 fi
 
 #
 # Main build
 #
+if [ -z "${MAKE_TARGET}" ] || [ "${MAKE_TARGET}" = "all" ]; then
+    echo "[build] Refreshing local Python painter package"
+    make -C "${BR_DIR}" \
+        BR2_EXTERNAL="${EXT_DIR}" \
+        BR2_DL_DIR="${DL_DIR}" \
+        O="${OUT_DIR}" \
+        python-fb-painter-rebuild
+fi
+
 echo "[build] board=${BOARD} project=${PROJECT} target=${MAKE_TARGET:-all}"
 make -C "${BR_DIR}" \
     BR2_EXTERNAL="${EXT_DIR}" \

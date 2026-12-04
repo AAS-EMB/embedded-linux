@@ -4,7 +4,7 @@
 #
 # Examples:
 #   bash scripts/flash.sh /dev/sdb rpi0_2w base
-#   bash scripts/flash.sh /dev/sdb rpi0_2w fb-painter
+#   bash scripts/flash.sh /dev/sdb rpi0_2w fb_painter
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -18,7 +18,7 @@ if [ -z "${DEVICE}" ] || [ -z "${BOARD}" ]; then
     echo "Usage: $0 <device> <board> [project]"
     echo ""
     echo "  Example: $0 /dev/sdb rpi0_2w base"
-    echo "  Example: $0 /dev/sdb rpi0_2w fb-painter"
+    echo "  Example: $0 /dev/sdb rpi0_2w fb_painter"
     exit 1
 fi
 
@@ -68,7 +68,7 @@ case "${BOARD}" in
         echo "  → Serial debug (115200 8N1):"
         echo "       minicom -D /dev/ttyUSB0 -b 115200"
         echo "  → UART pins: TX=GPIO14 (pin8), RX=GPIO15 (pin10)"
-        if [ "${PROJECT}" = "fb-painter" ]; then
+        if [ "${PROJECT}" = "fb_painter" ]; then
             echo "  → fb-painter starts automatically via S99fb-painter"
             echo "  → Logs: tail -f /var/log/messages"
         fi
