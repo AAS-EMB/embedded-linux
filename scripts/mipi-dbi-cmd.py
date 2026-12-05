@@ -60,7 +60,7 @@ def parse_binary(buf):
 
 
 def print_file(fn):
-    with open(args.fw_file, mode='rb') as f:
+    with open(fn, mode='rb') as f:
         fw = f.read()
     s = parse_binary(bytearray(fw))
     print(s)
@@ -100,8 +100,12 @@ def make_file(fw_file, input_file):
             parts = line.split()
             if parts[0] == 'command':
                 vals = parse_values(parts[1:])
+                if not vals:
+                    raise ValueError('command requires an opcode')
                 buf.append(vals[0])
                 num_params = len(vals) - 1
+                if num_params > 255:
+                    raise ValueError('command supports at most 255 parameters')
                 buf.append(num_params)
                 if num_params:
                     buf.extend(vals[1:])

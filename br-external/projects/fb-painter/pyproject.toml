@@ -5,11 +5,12 @@ build-backend = "setuptools.build_meta"
 [project]
 name            = "fb-painter"
 version         = "1.0.0"
-requires-python = ">=3.8"
+requires-python = ">=3.9"
 dependencies    = []
 
 [project.scripts]
 fb-painter = "fb_painter.main:run"
+fb-painter-calibrate = "fb_painter.calibrate:run"
 
 [tool.setuptools.packages.find]
 where = ["."]
