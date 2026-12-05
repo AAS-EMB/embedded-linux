@@ -1,8 +1,8 @@
-# Buildroot — скачивается скриптом, не хранится в репе
+# Buildroot is downloaded by the build script and is not stored in the repository.
 buildroot-*/
 dl/
 
-# Артефакты сборки
+# Build artifacts
 br-external/output/
 
 # CMake

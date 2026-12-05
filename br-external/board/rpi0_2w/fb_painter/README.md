@@ -7,7 +7,8 @@ A drawing tablet built with a Raspberry Pi Zero 2 W, a 3.5-inch SPI ILI9488 disp
 - 480 × 320 landscape display with orientation configured through ILI9488 commands.
 - Stylus drawing, an eight-color palette, and three brush sizes.
 - Undo, redo, and clear canvas controls.
-- Four-target touchscreen calibration saved to `/etc/fb-painter/touch.json`.
+- Nine-point nonlinear touchscreen calibration with a fit-quality report, saved to `/etc/fb-painter/touch.json`.
+- Contact-edge filtering and adaptive coordinate smoothing to reduce stray stroke marks.
 - Automatic application startup after calibration.
 
 ## Display and touch wiring
@@ -55,7 +56,7 @@ Open the device console over UART (115200 8N1) or log in, then run:
 fb-painter-calibrate
 ```
 
-Touch each red target, hold the stylus steady, then release it. After all four points are captured, calibration is saved and the drawing application starts automatically. Run the same command to recalibrate; the calibration utility stops the drawing application while it runs.
+Touch each red target, hold the stylus steady, then release it. After all nine points are captured, the calibration fit is checked and saved, and the drawing application starts automatically. Run the same command to recalibrate; the calibration utility stops the drawing application while it runs.
 
 Control the application service with:
 

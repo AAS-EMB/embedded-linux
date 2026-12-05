@@ -44,7 +44,7 @@
             ads7846_pins: ads7846_pins {
                 brcm,pins = <17>;
                 brcm,function = <0>;  /* input */
-                brcm,pull = <0>;      /* none — на плате уже есть pull-up */
+                brcm,pull = <0>;      /* none; the module already has a pull-up */
             };
         };
     };

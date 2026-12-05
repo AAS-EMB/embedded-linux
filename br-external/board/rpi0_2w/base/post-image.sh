@@ -15,7 +15,7 @@ fi
 
 if [ ! -d "${IMAGES_DIR}/rpi-firmware/overlays" ]; then
     echo "ERROR: ${IMAGES_DIR}/rpi-firmware/overlays not found"
-    echo "       Убедись что BR2_PACKAGE_RPI_FIRMWARE=y в defconfig"
+    echo "       Make sure BR2_PACKAGE_RPI_FIRMWARE=y is enabled in the defconfig"
     exit 1
 fi
 

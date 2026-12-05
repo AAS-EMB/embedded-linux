@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 
 FB_DEV    = "/dev/fb0"
@@ -10,9 +11,26 @@ HEIGHT = 320
 BPP    = 3
 
 def load_touch_calibration() -> dict:
-    """Load four-corner calibration, with support for older bound-only files."""
+    """Load current calibration and retain compatibility with older files."""
     try:
         values = json.loads(CALIBRATION_FILE.read_text(encoding="utf-8"))
+        if values.get("model") == "quadratic-v1":
+            center = tuple(float(v) for v in values["raw_center"])
+            scale = tuple(float(v) for v in values["raw_scale"])
+            coeff_x = tuple(float(v) for v in values["coefficients_x"])
+            coeff_y = tuple(float(v) for v in values["coefficients_y"])
+            if (len(center) != 2 or len(scale) != 2 or
+                    len(coeff_x) != 6 or len(coeff_y) != 6 or
+                    min(scale) <= 0 or
+                    not all(math.isfinite(v) for v in center + scale + coeff_x + coeff_y)):
+                raise ValueError("invalid quadratic calibration values")
+            return {
+                "model": "quadratic-v1",
+                "raw_center": center,
+                "raw_scale": scale,
+                "coefficients_x": coeff_x,
+                "coefficients_y": coeff_y,
+            }
         if "corners" in values:
             corners = {
                 name: tuple(int(v) for v in values["corners"][name])
