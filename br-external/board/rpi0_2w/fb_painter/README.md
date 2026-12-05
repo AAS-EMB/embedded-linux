@@ -68,6 +68,12 @@ Control the application service with:
 
 The service skips startup until `/etc/fb-painter/touch.json` exists. The application uses `/dev/fb0` and `/dev/input/event0`.
 
+## Hardware result
+
+![fb_painter running on a Raspberry Pi Zero 2 W with an ILI9488 touchscreen](../../../../docs/images/fb-painter-result.jpg)
+
+The prototype has been brought up on a Raspberry Pi Zero 2 W with the ILI9488/ADS7846 module connected over SPI0. The display runs in landscape orientation, touch calibration completes, and stylus drawing works with the color palette, brush sizes, undo, redo, and clear controls. The current setup is a breadboard prototype.
+
 ## Profile components
 
 - `boot/config.txt` enables SPI, DRM/KMS, and the display overlay.
