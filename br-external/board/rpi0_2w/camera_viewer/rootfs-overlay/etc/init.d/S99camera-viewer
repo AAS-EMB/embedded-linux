@@ -1,0 +1,46 @@
+#!/bin/sh
+
+APP=/usr/bin/camera-viewer
+PIDFILE=/var/run/camera-viewer.pid
+
+case "$1" in
+    start)
+        [ -e /dev/fb0 ] || [ -e /dev/fb1 ] || {
+            echo "camera-viewer: framebuffer device is not ready"
+            exit 1
+        }
+        if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+            echo "camera-viewer: already running"
+            exit 0
+        fi
+        rm -f "$PIDFILE"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$APP"
+        ;;
+    stop)
+        if [ -f "$PIDFILE" ]; then
+            PID=$(cat "$PIDFILE")
+            start-stop-daemon -K -p "$PIDFILE" 2>/dev/null || true
+            # rpicam-hello needs a moment to release the camera and ISP.
+            COUNT=0
+            while [ "$COUNT" -lt 50 ] && kill -0 "$PID" 2>/dev/null; do
+                sleep 0.1
+                COUNT=$((COUNT + 1))
+            done
+            if kill -0 "$PID" 2>/dev/null; then
+                echo "camera-viewer: timed out waiting for camera process $PID to stop"
+                exit 1
+            fi
+            rm -f "$PIDFILE"
+        fi
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac
+
+exit 0

@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+SERVICE=/etc/init.d/S99camera-viewer
+OUTPUT=${1:-/root/ov5647.jpg}
+
+"$SERVICE" stop
+
+restart_preview() {
+    "$SERVICE" start >/dev/null 2>&1 || true
+}
+trap restart_preview EXIT
+
+rpicam-still \
+    --zsl \
+    --nopreview \
+    --timeout 3000 \
+    --mode 2592:1944:10:P \
+    --width 2592 \
+    --height 1944 \
+    --quality 95 \
+    --output "$OUTPUT"
+
+echo "Saved full-resolution photo: $OUTPUT"
+echo "Displaying it on ILI9488; press q to return to the live preview."
+FRAMEBUFFER=/dev/fb0 fbv -k -c -i "$OUTPUT"

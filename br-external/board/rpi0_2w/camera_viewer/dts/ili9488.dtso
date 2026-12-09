@@ -1,0 +1,76 @@
+/dts-v1/;
+/plugin/;
+
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+    compatible = "brcm,bcm2835";
+
+    fragment@0 {
+        target = <&spi0>;
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            spidev@0 {
+                reg = <0>;
+                status = "disabled";
+            };
+            spidev@1 {
+                reg = <1>;
+                status = "disabled";
+            };
+        };
+    };
+
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            backlight_gpio: backlight_gpio {
+                compatible = "gpio-backlight";
+                gpios = <&gpio 18 GPIO_ACTIVE_HIGH>;
+                default-on;
+                status = "okay";
+            };
+
+        };
+    };
+
+    fragment@4 {
+        target = <&spi0>;
+        __overlay__ {
+            #address-cells = <1>;
+            #size-cells = <0>;
+            status = "okay";
+            /* ILI9488 display on SPI0 CE0/GPIO8. */
+            cs-gpios = <&gpio 8 GPIO_ACTIVE_LOW>;
+
+            ili9488: ili9488@0 {
+                compatible = "ili9488", "panel-mipi-dbi-spi";
+                reg = <0>;
+                spi-max-frequency = <32000000>;
+                dc-gpios    = <&gpio 24 GPIO_ACTIVE_HIGH>;
+                reset-gpios = <&gpio 25 GPIO_ACTIVE_HIGH>;
+                backlight = <&backlight_gpio>;
+                /* write-only; */
+                format = "b6x2g6x2r6x2";
+
+                width-mm  = <86>;
+                height-mm = <56>;
+
+                panel-timing {
+                    hactive     = <480>;
+                    vactive     = <320>;
+                    hback-porch = <0>;
+					vback-porch = <0>;
+
+					clock-frequency = <0>;
+					hfront-porch    = <0>;
+					hsync-len       = <0>;
+					vfront-porch    = <0>;
+					vsync-len       = <0>;
+                };
+            };
+        };
+    };
+
+};

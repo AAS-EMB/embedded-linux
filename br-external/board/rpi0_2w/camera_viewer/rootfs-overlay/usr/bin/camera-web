@@ -1,0 +1,362 @@
+#!/usr/bin/python3
+"""Small authenticated local gallery and camera control API."""
+
+import base64
+import datetime
+import hmac
+import http.server
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import threading
+import time
+from urllib.parse import unquote
+
+
+MEDIA_DIR = "/data/media"
+PASSWORD_FILE = "/data/camera-web.password"
+PREVIEW_SERVICE = "/etc/init.d/S99camera-viewer"
+RESERVE_BYTES = 48 * 1024 * 1024
+CAMERA_WARMUP_SECONDS = 5
+camera_lock = threading.Lock()
+recording = None
+recording_path = None
+
+
+PAGE = r'''<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Bird Camera</title>
+<style>
+:root{color-scheme:dark;--bg:#101511;--panel:#1b241d;--line:#344438;--text:#edf5ed;--muted:#a8b8aa;--accent:#a9df75;--danger:#ff8f7a}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at top,#27352a,var(--bg) 60%);color:var(--text);font:16px/1.45 system-ui,sans-serif}
+main{width:min(980px,100%);margin:auto;padding:28px 18px 60px}header{display:flex;align-items:end;justify-content:space-between;gap:12px;margin-bottom:22px}h1{font-size:clamp(28px,6vw,42px);line-height:1;margin:0}h2{font-size:19px;margin:0 0 14px}.eyebrow{color:var(--accent);text-transform:uppercase;letter-spacing:.14em;font-size:12px;font-weight:700;margin-bottom:8px}.muted{color:var(--muted)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}.card{background:color-mix(in srgb,var(--panel),transparent 5%);border:1px solid var(--line);border-radius:18px;padding:18px;box-shadow:0 12px 36px #0003}.status{display:flex;justify-content:space-between;gap:12px;align-items:center}.pill{border:1px solid var(--line);border-radius:99px;padding:6px 11px;color:var(--accent);font-size:13px;white-space:nowrap}.actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}button{border:0;border-radius:12px;background:var(--accent);color:#15200f;padding:12px 16px;font-weight:750;font-size:15px;cursor:pointer}button.secondary{background:#344438;color:var(--text)}button.danger{background:#63372f;color:#ffe8e2}button:disabled{opacity:.5;cursor:wait}.storage{height:8px;background:#111a13;border-radius:8px;overflow:hidden;margin-top:12px}.storage span{display:block;height:100%;width:0;background:var(--accent)}
+.files{margin-top:16px}.file{display:grid;grid-template-columns:110px 1fr auto;gap:14px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}.thumb{width:110px;height:76px;background:#0b0e0b;object-fit:cover;border-radius:10px}.file-name{font-weight:650;word-break:break-all}.file-meta{font-size:13px;color:var(--muted);margin-top:3px}.links{display:flex;gap:8px;align-items:center}.links a,.links button{font-size:13px;padding:8px 10px;text-decoration:none}.links a{background:#344438;border-radius:9px;color:var(--text)}.links button{background:#63372f;color:#ffe8e2}.empty{padding:24px 4px;color:var(--muted)}#message{min-height:24px;color:var(--accent);margin-top:12px;font-size:14px}
+@media(max-width:640px){.grid{grid-template-columns:1fr}.file{grid-template-columns:78px 1fr}.thumb{width:78px;height:64px}.links{grid-column:2}.status{align-items:flex-start;flex-direction:column}}
+</style></head>
+<body><main>
+<header><div><div class="eyebrow">OV5647 · local camera</div><h1>Bird Camera</h1></div><div class="pill" id="network">Connecting…</div></header>
+<section class="grid">
+<div class="card"><div class="status"><div><h2>Capture</h2><div class="muted">Photos are saved at full sensor resolution.</div></div><span class="pill" id="cameraState">Ready</span></div>
+<div class="actions"><button id="photo">Take photo</button><button class="secondary" id="record">Start video</button><button class="danger" id="stop" hidden>Stop video</button></div><div id="message"></div></div>
+<div class="card"><h2>Storage</h2><div class="status"><span class="muted">Available on SD</span><strong id="free">—</strong></div><div class="storage"><span id="bar"></span></div><div class="muted" id="storageNote" style="margin-top:9px">Files stay on the camera until deleted.</div></div>
+</section>
+<section class="card files"><div class="status"><div><h2>Gallery</h2><div class="muted">Original files, ready to download.</div></div><span class="pill" id="count">0 files</span></div><div id="files" class="empty">Loading gallery…</div></section>
+</main><script>
+const $=id=>document.getElementById(id);let busy=false;
+function esc(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function fmt(n){if(n<1024)return n+' B';if(n<1048576)return (n/1024).toFixed(1)+' KiB';if(n<1073741824)return (n/1048576).toFixed(1)+' MiB';return (n/1073741824).toFixed(2)+' GiB'}
+async function api(url,method='GET',body){const r=await fetch(url,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const d=await r.json();if(!r.ok)throw Error(d.error||r.statusText);return d}
+async function refresh(){try{const [s,f]=await Promise.all([api('/api/status'),api('/api/files')]);$('network').textContent=s.ip?'Wi-Fi · '+s.ip:'Wi-Fi not connected';$('cameraState').textContent=s.recording?'Recording':'Ready';$('record').hidden=s.recording;$('stop').hidden=!s.recording;$('photo').disabled=busy||s.recording;$('record').disabled=busy||s.recording;$('stop').disabled=busy;$('free').textContent=fmt(s.free_bytes)+' free';$('bar').style.width=Math.max(2,Math.min(100,s.used_percent))+'%';$('storageNote').textContent=fmt(s.used_bytes)+' used · media stored on SD';$('count').textContent=f.files.length+' file'+(f.files.length===1?'':'s');renderFiles(f.files)}catch(e){$('network').textContent='Camera offline';}}
+function renderFiles(files){const host=$('files');if(!files.length){host.className='empty';host.textContent='No photos or videos yet. Take the first one above.';return}host.className='';host.innerHTML=files.map(x=>{const img=x.kind==='photo'?`<img class="thumb" loading="lazy" src="/files/${encodeURIComponent(x.name)}" alt="">`:'<div class="thumb" style="display:grid;place-items:center;color:#a9df75">VIDEO</div>';return `<article class="file">${img}<div><div class="file-name">${esc(x.name)}</div><div class="file-meta">${esc(x.time)} · ${fmt(x.bytes)}</div></div><div class="links"><a href="/files/${encodeURIComponent(x.name)}" download>Download</a><button onclick="removeFile('${esc(x.name)}')">Delete</button></div></article>`}).join('')}
+async function action(path,label){if(busy)return;busy=true;$('message').textContent=label+'…';await refresh();try{const d=await api(path,'POST');$('message').textContent=d.message||'Done';}catch(e){$('message').textContent=e.message}finally{busy=false;await refresh()}}
+async function removeFile(name){if(!confirm('Delete '+name+' from the camera?'))return;try{await api('/api/delete','POST',{name});await refresh()}catch(e){$('message').textContent=e.message}}
+$('photo').onclick=()=>action('/api/photo','Capturing full-resolution photo');$('record').onclick=()=>action('/api/video/start','Warming up camera before recording');$('stop').onclick=()=>action('/api/video/stop','Stopping video');refresh();setInterval(refresh,3000);
+</script></body></html>'''
+
+
+def ensure_directories():
+    os.makedirs(MEDIA_DIR, mode=0o755, exist_ok=True)
+    if not os.path.exists(PASSWORD_FILE):
+        password = secrets.token_urlsafe(12)
+        fd = os.open(PASSWORD_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as output:
+            output.write(password + "\n")
+        print("Created web password. Read it on UART with: camera-web-password", flush=True)
+
+
+def media_files():
+    entries = []
+    for name in os.listdir(MEDIA_DIR):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(jpg|jpeg|h264)", name, re.IGNORECASE):
+            continue
+        path = os.path.join(MEDIA_DIR, name)
+        if not os.path.isfile(path):
+            continue
+        stat = os.stat(path)
+        entries.append({
+            "name": name,
+            "kind": "photo" if name.lower().endswith((".jpg", ".jpeg")) else "video",
+            "bytes": stat.st_size,
+            "time": datetime.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+            "mtime": stat.st_mtime,
+        })
+    entries.sort(key=lambda item: item["mtime"], reverse=True)
+    return entries
+
+
+def free_space():
+    usage = shutil.disk_usage(MEDIA_DIR)
+    return usage.free, usage.used, usage.total
+
+
+def stop_preview():
+    result = subprocess.run(
+        [PREVIEW_SERVICE, "stop"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+    )
+    return result.returncode == 0
+
+
+def start_preview():
+    subprocess.run([PREVIEW_SERVICE, "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+
+
+class CameraHandler(http.server.BaseHTTPRequestHandler):
+    server_version = "BirdCamera/1.0"
+
+    def log_message(self, fmt, *args):
+        print("%s - %s" % (self.address_string(), fmt % args), flush=True)
+
+    def authorize(self):
+        header = self.headers.get("Authorization", "")
+        try:
+            scheme, encoded = header.split(" ", 1)
+            username, password = base64.b64decode(encoded, validate=True).decode("utf-8").split(":", 1)
+        except (ValueError, UnicodeError):
+            username, password = "", ""
+        try:
+            with open(PASSWORD_FILE, "r", encoding="utf-8") as source:
+                expected = source.read().strip()
+        except OSError:
+            expected = ""
+        return (header.startswith("Basic ") and username == "camera" and bool(expected)
+                and hmac.compare_digest(password, expected))
+
+    def require_auth(self):
+        if self.authorize():
+            return True
+        self.send_response(401)
+        self.send_header("WWW-Authenticate", 'Basic realm="Bird Camera", charset="UTF-8"')
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def send_json(self, payload, status=200):
+        body = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        if length > 4096:
+            raise ValueError("request too large")
+        return json.loads(self.rfile.read(length) or b"{}")
+
+    def do_GET(self):
+        if not self.require_auth():
+            return
+        path = self.path.split("?", 1)[0]
+        if path == "/":
+            body = PAGE.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+        elif path == "/api/status":
+            free, used, total = free_space()
+            try:
+                output = subprocess.check_output(["ifconfig", "wlan0"], stderr=subprocess.DEVNULL).decode()
+                match = re.search(r"inet addr:([0-9.]+)|inet ([0-9.]+)", output)
+                address = next((value for value in match.groups() if value), "") if match else ""
+            except (OSError, subprocess.SubprocessError):
+                address = ""
+            active = recording is not None and recording.poll() is None
+            self.send_json({"ip": address, "recording": active, "free_bytes": free,
+                            "used_bytes": used, "used_percent": round(100 * used / total) if total else 0})
+        elif path == "/api/files":
+            self.send_json({"files": media_files()})
+        elif path.startswith("/files/"):
+            name = unquote(path[len("/files/"):])
+            if not re.fullmatch(r"[A-Za-z0-9_.-]+\.(jpg|jpeg|h264)", name, re.IGNORECASE):
+                self.send_error(404)
+                return
+            file_path = os.path.join(MEDIA_DIR, name)
+            try:
+                size = os.path.getsize(file_path)
+                source = open(file_path, "rb")
+            except OSError:
+                self.send_error(404)
+                return
+            content_type = mimetypes.guess_type(name)[0] or "application/octet-stream"
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(size))
+            self.send_header("Content-Disposition", 'inline; filename="%s"' % name)
+            self.send_header("Cache-Control", "private, max-age=60")
+            self.end_headers()
+            with source:
+                shutil.copyfileobj(source, self.wfile, 64 * 1024)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        global recording, recording_path
+        if not self.require_auth():
+            return
+        try:
+            payload = self.read_json()
+        except (ValueError, json.JSONDecodeError):
+            self.send_json({"error": "invalid request"}, 400)
+            return
+
+        with camera_lock:
+            active = recording is not None and recording.poll() is None
+            if self.path == "/api/photo":
+                if active:
+                    self.send_json({"error": "stop video recording before taking a photo"}, 409)
+                    return
+                free, _, _ = free_space()
+                if free < RESERVE_BYTES:
+                    self.send_json({"error": "storage is nearly full; download and delete files first"}, 507)
+                    return
+                name = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".jpg"
+                path = os.path.join(MEDIA_DIR, name)
+                if not stop_preview():
+                    self.send_json({"error": "camera preview did not stop; check /var/log/camera-viewer.log"}, 500)
+                    return
+                try:
+                    with open("/var/log/camera-capture.log", "ab") as log:
+                        result = subprocess.run([
+                            "/usr/bin/rpicam-still", "--zsl", "--nopreview", "--timeout", "3000",
+                            "--mode", "2592:1944:10:P", "--width", "2592", "--height", "1944",
+                            "--quality", "95", "--output", path,
+                        ], stdout=log, stderr=log, timeout=90, check=False)
+                    if result.returncode != 0 or not os.path.exists(path) or os.path.getsize(path) == 0:
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+                        self.send_json({"error": "photo capture failed; check /var/log/camera-capture.log"}, 500)
+                    else:
+                        self.send_json({"message": "Photo saved: " + name, "name": name})
+                except (OSError, subprocess.SubprocessError) as error:
+                    self.send_json({"error": "photo capture failed: " + str(error)}, 500)
+                finally:
+                    start_preview()
+            elif self.path == "/api/video/start":
+                if active:
+                    self.send_json({"error": "video is already recording"}, 409)
+                    return
+                free, _, _ = free_space()
+                if free < RESERVE_BYTES:
+                    self.send_json({"error": "storage is nearly full; download and delete files first"}, 507)
+                    return
+                name = datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + ".h264"
+                recording_path = os.path.join(MEDIA_DIR, name)
+                if not stop_preview():
+                    self.send_json({"error": "camera preview did not stop; check /var/log/camera-viewer.log"}, 500)
+                    return
+                try:
+                    # The kernel ships this V4L2 encoder as a module. Loading it
+                    # here ensures /dev/video11 exists before rpicam-vid probes it.
+                    module = subprocess.run(
+                        ["/sbin/modprobe", "bcm2835_codec"],
+                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                        text=True, timeout=10, check=False,
+                    )
+                    if module.returncode != 0 or not os.path.exists("/dev/video11"):
+                        with open("/var/log/camera-capture.log", "a") as log:
+                            log.write("\n[codec module load]\n")
+                            log.write(module.stdout or "modprobe returned no output\n")
+                        start_preview()
+                        self.send_json({
+                            "error": "H.264 encoder is unavailable. Check that the bcm2835-codec module is installed and /dev/video11 exists; see /var/log/camera-capture.log."
+                        }, 500)
+                        return
+                    log = open("/var/log/camera-capture.log", "ab")
+                    recording = subprocess.Popen([
+                        "/usr/bin/rpicam-vid", "--timeout", "0", "--nopreview",
+                        "--mode", "1920:1080:10:P", "--width", "1920", "--height", "1080",
+                        "--framerate", "30", "--codec", "h264", "--inline",
+                        "--signal", "--initial", "pause", "--output", recording_path,
+                    ], stdout=log, stderr=log, close_fds=True)
+                    log.close()
+                    time.sleep(1)
+                    if recording.poll() is not None:
+                        recording = None
+                        recording_path = None
+                        start_preview()
+                        self.send_json({"error": "video could not start; check /var/log/camera-capture.log"}, 500)
+                    else:
+                        # Let sensor startup frames and automatic exposure/white
+                        # balance settle while the camera pipeline is already
+                        # running, then enable H.264 output without reopening it.
+                        time.sleep(CAMERA_WARMUP_SECONDS)
+                        if recording.poll() is not None:
+                            recording = None
+                            recording_path = None
+                            start_preview()
+                            self.send_json({"error": "video process stopped during camera warm-up; check /var/log/camera-capture.log"}, 500)
+                        else:
+                            recording.send_signal(signal.SIGUSR1)
+                            time.sleep(0.5)
+                            if recording.poll() is not None:
+                                recording = None
+                                recording_path = None
+                                start_preview()
+                                self.send_json({"error": "video encoder stopped after warm-up; check /var/log/camera-capture.log"}, 500)
+                            else:
+                                self.send_json({"message": "Recording 1080p video"})
+                except OSError as error:
+                    recording = None
+                    recording_path = None
+                    start_preview()
+                    self.send_json({"error": "video could not start: " + str(error)}, 500)
+            elif self.path == "/api/video/stop":
+                if not active:
+                    self.send_json({"error": "no video is recording"}, 409)
+                    return
+                process = recording
+                path = recording_path
+                process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=12)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    process.wait(timeout=5)
+                recording = None
+                recording_path = None
+                start_preview()
+                self.send_json({"message": "Video saved: " + os.path.basename(path)})
+            elif self.path == "/api/delete":
+                name = payload.get("name", "")
+                if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+\.(jpg|jpeg|h264)", name, re.IGNORECASE):
+                    self.send_json({"error": "invalid file name"}, 400)
+                    return
+                if active and recording_path == os.path.join(MEDIA_DIR, name):
+                    self.send_json({"error": "cannot delete the active recording"}, 409)
+                    return
+                try:
+                    os.unlink(os.path.join(MEDIA_DIR, name))
+                except OSError:
+                    self.send_json({"error": "file not found"}, 404)
+                    return
+                self.send_json({"message": "Deleted " + name})
+            else:
+                self.send_json({"error": "unknown action"}, 404)
+
+
+def main():
+    ensure_directories()
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", 8080), CameraHandler)
+    server.daemon_threads = True
+    print("Bird Camera gallery listening on port 8080", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

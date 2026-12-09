@@ -1,0 +1,62 @@
+#!/bin/sh
+
+CONF=/data/wpa_supplicant.conf
+WPA_PID=/var/run/camera-wpa.pid
+DHCP_PID=/var/run/camera-dhcp.pid
+
+case "$1" in
+    start)
+        [ -s "$CONF" ] || {
+            echo "camera-wifi: not configured; run camera-wifi configure"
+            exit 0
+        }
+        mkdir -p /var/run
+        if ! modprobe brcmfmac; then
+            echo "camera-wifi: could not load brcmfmac; check kernel modules"
+            exit 1
+        fi
+        attempt=0
+        while [ ! -e /sys/class/net/wlan0 ] && [ "$attempt" -lt 10 ]; do
+            sleep 1
+            attempt=$((attempt + 1))
+        done
+        [ -e /sys/class/net/wlan0 ] || {
+            echo "camera-wifi: wlan0 did not appear; check dmesg for SDIO/firmware errors"
+            exit 1
+        }
+        ifconfig wlan0 up
+        if [ ! -s "$WPA_PID" ] || ! kill -0 "$(cat "$WPA_PID")" 2>/dev/null; then
+            rm -f "$WPA_PID"
+            wpa_supplicant -B -P "$WPA_PID" -i wlan0 -c "$CONF"
+        fi
+        sleep 2
+        if [ ! -s "$DHCP_PID" ] || ! kill -0 "$(cat "$DHCP_PID")" 2>/dev/null; then
+            rm -f "$DHCP_PID"
+            udhcpc -i wlan0 -p "$DHCP_PID" -b
+        fi
+        ;;
+    stop)
+        if [ -s "$DHCP_PID" ]; then
+            kill "$(cat "$DHCP_PID")" 2>/dev/null || true
+            rm -f "$DHCP_PID"
+        fi
+        if [ -s "$WPA_PID" ]; then
+            kill "$(cat "$WPA_PID")" 2>/dev/null || true
+            rm -f "$WPA_PID"
+        fi
+        ifconfig wlan0 down 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    status)
+        ifconfig wlan0
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart|status}"
+        exit 1
+        ;;
+esac
+
+exit 0

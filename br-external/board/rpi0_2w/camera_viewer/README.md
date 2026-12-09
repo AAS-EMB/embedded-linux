@@ -1,0 +1,101 @@
+# Raspberry Pi Zero 2 W — camera_viewer
+
+A standalone Buildroot profile that shows a live OV5647 camera preview on the SPI ILI9488 display. It reuses the known-good ILI9488 panel setup from `fb_painter` and keeps camera support separate from the drawing tablet image.
+
+## Camera interface
+
+Yes. The OV5647 sends image data to the Raspberry Pi through a two-lane MIPI CSI-2 connection. The camera sensor is configured over I²C; it does not use SPI for image frames. The Zero 2 W has a smaller CSI connector than the standard camera ribbon, so use the matching 22-pin-to-15-pin cable/adapter for the module.
+
+This profile selects the OV5647 device-tree overlay explicitly. The Linux camera path uses the BCM2835 Unicam CSI receiver, the OV5647 sensor driver, and the Raspberry Pi VC4 libcamera pipeline.
+
+## Display and camera preview
+
+The panel stays on SPI0 CE0 with the same GPIO, firmware commands, landscape orientation, DRM/KMS setup, and 480 × 320 mode as the working `fb_painter` profile. The kernel ignores the firmware's HDMI simple framebuffer so the ILI9488 is exposed as `/dev/fb0`.
+
+At boot, `S99camera-viewer` waits for the ILI9488 to appear as `/dev/fb0`, then starts `rpicam-hello` using the OV5647's full 2592 × 1944 sensor mode and scales the ISP preview to the panel's 480 × 320 framebuffer at 4 fps. Sensor resolution and display resolution are separate: the 5 MP sensor mode gives the ISP more source detail, but the panel can show at most 153,600 pixels. Each 24-bit panel frame is about 450 KiB, and SPI transfer overhead limits refresh rate; 4 fps favors stable updates over a nominally faster stream that can tear or flash.
+
+To capture a full-resolution JPEG and show it on the display, run `camera-photo` from the UART console. It uses the Zero Shutter Lag stream path that was confirmed to produce valid full-resolution photos. The photo is saved as `/root/ov5647.jpg` by default; pass a different output path as the first argument. The viewer scales the image to fit the 480 × 320 panel. Press `q` to return to the live camera preview.
+
+## Wi-Fi gallery and local storage
+
+The camera can join an existing 2.4 GHz Wi-Fi network and serve a private local gallery on port 8080. The gallery can capture full-resolution JPEG photos, start/stop 1080p H.264 recording, preview photos, download originals, and delete files. Browser access uses HTTP Basic authentication; the username is `camera`, and the first-boot password is generated locally rather than embedded in the image.
+
+After boot, configure Wi-Fi from the UART shell:
+
+```sh
+camera-wifi configure
+camera-wifi status
+camera-web-password
+```
+
+The first command prompts for the network name and password without echoing the password, then connects automatically on later boots. `camera-wifi status` prints the `wlan0` address. Open `http://<address>:8080` on a device on the same network and sign in with the credentials shown by `camera-web-password`.
+
+Original media and Wi-Fi credentials are stored in `/data` on the SD card's root filesystem. The current Buildroot root filesystem partition is 512 MiB, so this first version is intended for a modest gallery and short recordings; the interface refuses new captures when less than 48 MiB remains and lets you download/delete files. Reflashing the full SD image erases this data. A later wildlife-camera version should give media its own expandable partition or use a removable storage device.
+
+Video is saved as an H.264 elementary stream (`.h264`) at 1920 × 1080, up to 30 fps. Before enabling the encoder output, the camera pipeline runs for five seconds so startup frames and automatic exposure/white balance can settle. The stream is downloadable as an original; browser playback support varies. The SPI panel remains at its last preview frame while recording, because starting a second camera preview would compete for the sensor and add SPI bandwidth pressure.
+
+## Build and flash
+
+Run from the repository root:
+
+```sh
+bash scripts/build.sh rpi0_2w camera_viewer
+bash scripts/flash.sh /dev/sdX rpi0_2w camera_viewer
+```
+
+Use the whole SD-card device, not a partition. The image is written to:
+
+```text
+br-external/output/rpi0_2w/camera_viewer/images/sdcard.img
+```
+
+The image includes Buildroot's `libcamera` and `libcamera-apps`, with the Raspberry Pi VC4 pipeline and DRM preview enabled.
+
+## Runtime controls
+
+The camera viewer starts automatically at boot. Its startup output is written to `/var/log/camera-viewer.log`. Control it over the UART console (115200 8N1):
+
+```sh
+/etc/init.d/S99camera-viewer start
+/etc/init.d/S99camera-viewer stop
+/etc/init.d/S99camera-viewer restart
+camera-photo [output.jpg]
+```
+
+Only one process can own the camera pipeline at a time. Stop the automatic preview before starting a separate `rpicam-hello`, `rpicam-still`, or `rpicam-vid` command; restart the service afterwards to restore the preview. The web controls handle this stop/start sequence automatically.
+
+Video recording uses the Raspberry Pi V4L2 H.264 encoder (`bcm2835-codec`, normally exposed as `/dev/video11`). The module is loaded when a recording is requested. To diagnose a failed recording from the console, run:
+
+```sh
+modprobe bcm2835_codec
+ls -l /dev/video11
+cat /sys/class/video4linux/video11/name
+tail -50 /var/log/camera-capture.log
+```
+
+After stopping the automatic viewer, run `camera-viewer` for a one-off preview. To check whether the camera is detected, run:
+
+```sh
+rpicam-hello --list-cameras
+```
+
+If the camera is not detected, power off before reseating the ribbon cable and verify that its contacts face the correct direction at both connectors.
+
+## Profile files
+
+- `boot/config.txt` enables SPI/KMS, loads `ili9488`, and selects the `ov5647` camera overlay.
+- `dts/ili9488.dtso` describes the SPI panel and GPIOs.
+- `rootfs-overlay/lib/firmware/ili9488.txt` initializes the ILI9488 through `panel-mipi-dbi-spi`.
+- `rootfs-overlay/usr/bin/camera-viewer` sets the capture options and enables the framebuffer preview backend.
+- `rootfs-overlay/usr/bin/camera-photo` captures a full-resolution JPEG and displays it with `fbv`.
+- `rootfs-overlay/usr/bin/camera-web` serves the authenticated gallery and controls photo/video capture.
+- `rootfs-overlay/usr/bin/camera-wifi` provisions the local Wi-Fi connection from the UART shell.
+- `rootfs-overlay/etc/init.d/S40camera-wifi` connects to the configured network during boot.
+- `rootfs-overlay/etc/init.d/S98camera-web` starts the gallery service.
+- `rootfs-overlay/etc/init.d/S99camera-viewer` starts the preview at boot.
+- `patches/libcamera-apps/` adds the SPI framebuffer preview path to Buildroot's `rpicam-apps` package.
+- Buildroot's `fbv` package decodes JPEGs directly to `/dev/fb0`.
+- `linux.fragment` enables the ILI9488, Unicam, OV5647, VC4 ISP, and CMA support.
+- `../../../configs/rpi0_2w_camera_viewer_defconfig` selects the kernel and Buildroot packages.
+
+For the touch-enabled drawing tablet, use the separate [fb_painter profile](../fb_painter/README.md).

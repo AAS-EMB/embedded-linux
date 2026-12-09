@@ -1,0 +1,60 @@
+From: Embedded Lab <embedded@example.invalid>
+Subject: [PATCH] pipeline: rpi: vc4: handle Unicam bridge with multiple outputs
+
+The upstream BCM2835 Unicam media entity exposes image and embedded-data
+source pads. The VC4 pipeline only needs the image path, so search all source
+pads for the requested frontend instead of rejecting the bridge when it has
+more than one output.
+
+--- a/src/libcamera/pipeline/rpi/common/pipeline_base.cpp
++++ b/src/libcamera/pipeline/rpi/common/pipeline_base.cpp
+@@ -1044,22 +1044,17 @@
+ 	    entity->function() != MEDIA_ENT_F_VID_IF_BRIDGE)
+ 		return false;
+ 
+-	/* Find the source pad for this Video Mux or Bridge device. */
+-	const MediaPad *sourcePad = nullptr;
++	/* Find all source pads for this Video Mux or Bridge device. */
++	std::vector<const MediaPad *> sourcePads;
+ 	for (const MediaPad *pad : entity->pads()) {
+ 		if (pad->flags() & MEDIA_PAD_FL_SOURCE) {
+-			/*
+-			 * We can only deal with devices that have a single source
+-			 * pad. If this device has multiple source pads, ignore it
+-			 * and this branch in the cascade.
+-			 */
+-			if (sourcePad)
+-				return false;
+-
+-			sourcePad = pad;
++			sourcePads.push_back(pad);
+ 		}
+ 	}
+ 
++	if (sourcePads.empty())
++		return false;
++
+ 	LOG(RPI, Debug) << "Found video mux device " << entity->name()
+ 			<< " linked to sink pad " << sinkPad->index();
+ 
+@@ -1067,11 +1062,16 @@
+ 	bridgeDevices_.back().first->open();
+ 
+ 	/*
+-	 * Iterate through all the sink pad links down the cascade to find any
+-	 * other Video Mux and Bridge devices.
++	 * Search every output path. Multi-output bridges such as upstream Unicam
++	 * expose both image and embedded-data outputs, while this pipeline's
++	 * frontend identifies which output it needs.
+ 	 */
+-	for (MediaLink *l : sourcePad->links()) {
+-		frontendFound = enumerateVideoDevices(l, frontend);
++	for (const MediaPad *sourcePad : sourcePads) {
++		for (MediaLink *l : sourcePad->links()) {
++			frontendFound = enumerateVideoDevices(l, frontend);
++			if (frontendFound)
++				break;
++		}
+ 		if (frontendFound)
+ 			break;
+ 	}

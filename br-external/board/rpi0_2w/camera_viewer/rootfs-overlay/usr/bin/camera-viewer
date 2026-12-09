@@ -1,0 +1,34 @@
+#!/bin/sh
+exec >>/var/log/camera-viewer.log 2>&1
+FBDEV=/dev/fb0
+COUNT=0
+
+# Wait for the ILI9488 DRM fbdev node, not merely the early boot/HDMI fbdev.
+while [ "$COUNT" -lt 100 ]; do
+    FB_NAME=$(cat /sys/class/graphics/fb0/name 2>/dev/null || true)
+    case "$FB_NAME" in
+        *mipi-dbi*|*ili9488*) break ;;
+    esac
+    sleep 0.1
+    COUNT=$((COUNT + 1))
+done
+
+case "$FB_NAME" in
+    *mipi-dbi*|*ili9488*) ;;
+    *)
+        echo "ILI9488 framebuffer did not appear as fb0 (fb0 name: ${FB_NAME:-missing})"
+        exit 1
+        ;;
+esac
+
+export CAMERA_VIEWER_FB="$FBDEV"
+export CAMERA_VIEWER_FBDEV=1
+
+exec /usr/bin/rpicam-hello \
+    --timeout 0 \
+    --fullscreen \
+    --mode 2592:1944:10:P \
+    --width 480 \
+    --height 320 \
+    --framerate 4 \
+    "$@"
