@@ -81,7 +81,9 @@ make -C "${BR_DIR}" \
 LINUX_BUILD_DIR=""
 for candidate in "${OUT_DIR}/build"/linux-*; do
     [ -d "${candidate}" ] || continue
-    if [ -f "${candidate}/.config" ] && [ -d "${candidate}/arch" ]; then
+    # linux-patch extracts and patches the source, but linux-configure has not
+    # run yet, so a .config file is not expected at this point.
+    if [ -f "${candidate}/Makefile" ] && [ -d "${candidate}/arch" ]; then
         LINUX_BUILD_DIR="${candidate}"
         break
     fi
