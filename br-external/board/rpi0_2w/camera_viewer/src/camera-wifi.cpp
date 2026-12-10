@@ -6,11 +6,13 @@
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
+#include <format>
+#include <functional>
+#include <print>
+#include <ranges>
 #include <span>
 #include <string>
+#include <string_view>
 #include <termios.h>
 #include <unistd.h>
 #include <vector>
@@ -21,19 +23,21 @@ namespace {
 
 using Digest = std::array<std::uint8_t, 20>;
 using Sha1State = std::array<std::uint32_t, 5>;
+constexpr std::size_t sha1_block_size = 64;
+constexpr int pbkdf2_iterations = 4096;
 
-void sha1_compress(Sha1State& state, const std::uint8_t* block) {
+void sha1_compress(Sha1State& state, std::span<const std::uint8_t, sha1_block_size> block) {
         std::array<std::uint32_t, 80> w{};
-        for (int i = 0; i < 16; ++i) {
+        for (const int i : std::views::iota(0, 16)) {
             const auto p = static_cast<std::size_t>(i) * 4;
             w[i] = (std::uint32_t(block[p]) << 24) | (std::uint32_t(block[p + 1]) << 16) |
                    (std::uint32_t(block[p + 2]) << 8) | std::uint32_t(block[p + 3]);
         }
-        for (int i = 16; i < 80; ++i)
+        for (const int i : std::views::iota(16, 80))
             w[i] = std::rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
         auto [h0, h1, h2, h3, h4] = state;
         auto a = h0, b = h1, c = h2, d = h3, e = h4;
-        for (int i = 0; i < 80; ++i) {
+        for (const int i : std::views::iota(0, 80)) {
             std::uint32_t f, k;
             if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }
             else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }
@@ -52,13 +56,13 @@ Digest sha1_finish_one_block(Sha1State state, std::span<const std::uint8_t> mess
     std::copy(message.begin(), message.end(), block.begin());
     block[message.size()] = 0x80;
     const auto bit_length = (previous_bytes + message.size()) * 8;
-    for (int shift = 56; shift >= 0; shift -= 8)
-        block[56 + (56 - shift) / 8] = static_cast<std::uint8_t>(bit_length >> shift);
-    sha1_compress(state, block.data());
+    for (const auto index : std::views::iota(std::size_t{0}, std::size_t{8}))
+        block[56 + index] = static_cast<std::uint8_t>(bit_length >> (56 - index * 8));
+    sha1_compress(state, block);
     Digest result{};
     const auto& words = state;
-    for (std::size_t i = 0; i < words.size(); ++i)
-        for (int j = 0; j < 4; ++j)
+    for (const auto i : std::views::iota(std::size_t{0}, words.size()))
+        for (const auto j : std::views::iota(0, 4))
             result[i * 4 + j] = static_cast<std::uint8_t>(words[i] >> (24 - 8 * j));
     return result;
 }
@@ -66,17 +70,17 @@ Digest sha1_finish_one_block(Sha1State state, std::span<const std::uint8_t> mess
 class HmacSha1 {
 public:
     explicit HmacSha1(const std::string& key) {
-        std::array<std::uint8_t, 64> key_block{};
+        std::array<std::uint8_t, sha1_block_size> key_block{};
         std::copy(key.begin(), key.end(), key_block.begin());
-        std::array<std::uint8_t, 64> inner_pad{}, outer_pad{};
-        for (std::size_t i = 0; i < 64; ++i) {
+        std::array<std::uint8_t, sha1_block_size> inner_pad{}, outer_pad{};
+        for (const auto i : std::views::iota(std::size_t{0}, sha1_block_size)) {
             inner_pad[i] = key_block[i] ^ 0x36;
             outer_pad[i] = key_block[i] ^ 0x5c;
         }
         inner_state_ = initial_state();
         outer_state_ = initial_state();
-        sha1_compress(inner_state_, inner_pad.data());
-        sha1_compress(outer_state_, outer_pad.data());
+        sha1_compress(inner_state_, inner_pad);
+        sha1_compress(outer_state_, outer_pad);
     }
 
     Digest operator()(std::span<const std::uint8_t> message) const {
@@ -92,11 +96,11 @@ private:
     Sha1State outer_state_{};
 };
 
-std::string hex(const std::string& value) {
-    static constexpr char digits[] = "0123456789abcdef";
+std::string hex(std::string_view value) {
+    static constexpr std::string_view digits = "0123456789abcdef";
     std::string result;
     result.reserve(value.size() * 2);
-    for (unsigned char c : value) {
+    for (const unsigned char c : value) {
         result.push_back(digits[c >> 4]);
         result.push_back(digits[c & 0x0f]);
     }
@@ -114,25 +118,29 @@ std::string derive_psk(const std::string& passphrase, const std::string& ssid) {
         salt.push_back(static_cast<std::uint8_t>(block));
         auto u = hmac(salt);
         auto accum = u;
-        for (int iteration = 1; iteration < 4096; ++iteration) {
+        for (const int iteration : std::views::iota(1, pbkdf2_iterations)) {
             u = hmac(u);
-            for (std::size_t i = 0; i < accum.size(); ++i) accum[i] ^= u[i];
-            if (iteration % 512 == 0) std::cout << '.' << std::flush;
+            std::ranges::transform(accum, u, accum.begin(), std::bit_xor{});
+            if (iteration % 512 == 0) {
+                std::print(".");
+                std::fflush(stdout);
+            }
         }
         for (auto byte : accum) {
-            static constexpr char digits[] = "0123456789abcdef";
+            static constexpr std::string_view digits = "0123456789abcdef";
             result.push_back(digits[byte >> 4]);
             result.push_back(digits[byte & 0x0f]);
         }
     }
-    return result.substr(0, 64);
+    result.resize(64);
+    return result;
 }
 
 bool read_terminal_line(int fd, std::string& value, bool hide_input) {
     termios original{};
     const bool is_terminal = ::tcgetattr(fd, &original) == 0;
     if (hide_input && !is_terminal) {
-        std::cerr << "Password input requires a terminal (/dev/tty)\n";
+        std::println(stderr, "Password input requires a terminal (/dev/tty)");
         return false;
     }
     if (hide_input) {
@@ -149,7 +157,8 @@ bool read_terminal_line(int fd, std::string& value, bool hide_input) {
     for (;;) {
         char ch = 0;
         const auto count = ::read(fd, &ch, 1);
-        if (count < 0 && errno == EINTR) continue;
+        if (count < 0 && errno == EINTR)
+            continue;
         if (count <= 0) break;
         if (ch == '\n' || ch == '\r') {
             received_line = true;
@@ -180,22 +189,24 @@ int configure() {
     std::string ssid, passphrase;
     const int tty = ::open("/dev/tty", O_RDWR | O_CLOEXEC);
     if (tty < 0) { perror("open controlling terminal"); return 1; }
-    std::cout << "Wi-Fi network name (SSID): " << std::flush;
+    std::print("Wi-Fi network name (SSID): ");
+    std::fflush(stdout);
     if (!read_terminal_line(tty, ssid, false) || ssid.empty() || ssid.size() > 32) {
-        std::cerr << "SSID must contain 1 to 32 bytes\n";
+        std::println(stderr, "SSID must contain 1 to 32 bytes");
         ::close(tty);
         return 1;
     }
-    std::cout << "Wi-Fi password: " << std::flush;
+    std::print("Wi-Fi password: ");
+    std::fflush(stdout);
     if (!read_terminal_line(tty, passphrase, true)) {
-        std::cerr << "Could not read the password\n";
+        std::println(stderr, "Could not read the password");
         ::close(tty);
         return 1;
     }
     ::close(tty);
-    std::cout << "\nPassword received.\n" << std::flush;
+    std::println("\nPassword received.");
     if (passphrase.size() < 8 || passphrase.size() > 63) {
-        std::cerr << "WPA2 passwords must contain 8 to 63 bytes\n";
+        std::println(stderr, "WPA2 passwords must contain 8 to 63 bytes");
         return 1;
     }
 
@@ -203,26 +214,27 @@ int configure() {
     const std::string temporary = path + ".tmp";
     const int fd = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) { perror("open Wi-Fi config"); return 1; }
-    std::cout << "Deriving WPA2 key" << std::flush;
+    std::print("Deriving WPA2 key");
+    std::fflush(stdout);
     const auto psk = derive_psk(passphrase, ssid);
-    std::cout << " done\nSaving credentials... " << std::flush;
-    const std::string contents = "network={\n    ssid=" + hex(ssid) + "\n    psk=" + psk + "\n}\n";
+    std::println(" done\nSaving credentials...");
+    const auto contents = std::format("network={{\n    ssid={}\n    psk={}\n}}\n", hex(ssid), psk);
     const auto written = ::write(fd, contents.data(), contents.size());
     const bool saved = written == static_cast<ssize_t>(contents.size()) && ::fsync(fd) == 0;
     ::fchmod(fd, 0600);
     ::close(fd);
-    std::fill(passphrase.begin(), passphrase.end(), '\0');
+    std::ranges::fill(passphrase, '\0');
     if (!saved || ::rename(temporary.c_str(), path.c_str()) != 0) {
         perror("save Wi-Fi config");
         ::unlink(temporary.c_str());
         return 1;
     }
-    std::cout << "done\nReconnecting to Wi-Fi (this may take a few seconds)...\n" << std::flush;
+    std::println("done\nReconnecting to Wi-Fi (this may take a few seconds)...");
     if (run_service("restart") != 0) {
-        std::cerr << "Credentials saved, but Wi-Fi restart failed\n";
+        std::println(stderr, "Credentials saved, but Wi-Fi restart failed");
         return 1;
     }
-    std::cout << "Wi-Fi credentials saved. Check the address with: camera-wifi status\n";
+    std::println("Wi-Fi credentials saved. Check the address with: camera-wifi status");
     return 0;
 }
 
@@ -230,12 +242,12 @@ int configure() {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::cerr << "Usage: camera-wifi {configure|status|restart}\n";
+        std::println(stderr, "Usage: camera-wifi {{configure|status|restart}}");
         return 1;
     }
     const std::string action = argv[1];
     if (action == "configure") return configure();
     if (action == "status" || action == "restart") return run_service(action.c_str());
-    std::cerr << "Usage: camera-wifi {configure|status|restart}\n";
+    std::println(stderr, "Usage: camera-wifi {{configure|status|restart}}");
     return 1;
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <csignal>
 #include <ctime>
@@ -10,13 +11,17 @@
 #include <cerrno>
 #include <filesystem>
 #include <fstream>
-#include <iomanip>
+#include <format>
+#include <functional>
 #include <ifaddrs.h>
-#include <iostream>
+#include <initializer_list>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <netinet/in.h>
-#include <regex>
-#include <sstream>
+#include <print>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
 #include <stdexcept>
@@ -83,26 +88,27 @@ $('photo').onclick=()=>action('/api/photo','Capturing full-resolution photo');$(
 </script></body></html>)HTML";
 
 std::string json_escape(std::string_view value) {
-    std::ostringstream out;
-    for (unsigned char c : value) {
+    std::string escaped;
+    escaped.reserve(value.size());
+    for (const unsigned char c : value) {
         switch (c) {
-        case '"': out << "\\\""; break;
-        case '\\': out << "\\\\"; break;
-        case '\b': out << "\\b"; break;
-        case '\f': out << "\\f"; break;
-        case '\n': out << "\\n"; break;
-        case '\r': out << "\\r"; break;
-        case '\t': out << "\\t"; break;
+        case '"': escaped += "\\\""; break;
+        case '\\': escaped += "\\\\"; break;
+        case '\b': escaped += "\\b"; break;
+        case '\f': escaped += "\\f"; break;
+        case '\n': escaped += "\\n"; break;
+        case '\r': escaped += "\\r"; break;
+        case '\t': escaped += "\\t"; break;
         default:
-            if (c < 0x20) out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << int(c);
-            else out << static_cast<char>(c);
+            if (c < 0x20) escaped += std::format("\\u{:04x}", static_cast<unsigned int>(c));
+            else escaped.push_back(static_cast<char>(c));
         }
     }
-    return out.str();
+    return escaped;
 }
 
 std::string json_error(std::string_view message) {
-    return "{\"error\":\"" + json_escape(message) + "\"}";
+    return std::format(R"({{"error":"{}"}})", json_escape(message));
 }
 
 void send_json(httplib::Response& response, std::string body, int status = 200) {
@@ -155,8 +161,25 @@ bool require_auth(const httplib::Request& request, httplib::Response& response) 
 }
 
 bool valid_name(std::string_view name) {
-    static const std::regex pattern(R"(^[A-Za-z0-9_.-]+\.(jpg|jpeg|h264)$)", std::regex::icase);
-    return std::regex_match(name.begin(), name.end(), pattern);
+    const auto separator = name.rfind('.');
+    if (separator == std::string_view::npos || separator == 0)
+        return false;
+
+    const auto stem = name | std::views::take(separator);
+    const auto is_allowed = [](unsigned char c) {
+        return std::isalnum(c) || c == '_' || c == '.' || c == '-';
+    };
+    if (!std::ranges::all_of(stem, is_allowed))
+        return false;
+
+    const auto extension = name.substr(separator + 1);
+    const auto equals_ignore_case = [](std::string_view lhs, std::string_view rhs) {
+        return lhs.size() == rhs.size() && std::ranges::equal(lhs, rhs, [](unsigned char a, unsigned char b) {
+            return std::tolower(a) == std::tolower(b);
+        });
+    };
+    return equals_ignore_case(extension, "jpg") || equals_ignore_case(extension, "jpeg") ||
+           equals_ignore_case(extension, "h264");
 }
 
 std::string url_decode(std::string_view value) {
@@ -205,16 +228,15 @@ std::vector<MediaFile> list_media() {
         files.push_back({name, name.ends_with(".jpg") || name.ends_with(".jpeg") ? "photo" : "video",
                          size, std::chrono::system_clock::to_time_t(system_time)});
     }
-    std::sort(files.begin(), files.end(), [](const auto& a, const auto& b) { return a.modified > b.modified; });
+    std::ranges::sort(files, std::ranges::greater{}, &MediaFile::modified);
     return files;
 }
 
 std::string format_time(std::time_t value) {
     std::tm local{};
     localtime_r(&value, &local);
-    char buffer[32]{};
-    std::strftime(buffer, sizeof(buffer), "%Y-%m-%d %H:%M:%S", &local);
-    return buffer;
+    return std::format("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", local.tm_year + 1900, local.tm_mon + 1,
+                       local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
 }
 
 struct SpaceInfo { std::uint64_t free = 0, used = 0, total = 0; };
@@ -230,17 +252,17 @@ SpaceInfo storage_info() {
 }
 
 std::string local_ip() {
-    ifaddrs* list = nullptr;
-    if (::getifaddrs(&list) != 0) return {};
+    ifaddrs* raw_list = nullptr;
+    if (::getifaddrs(&raw_list) != 0) return {};
+    const std::unique_ptr<ifaddrs, decltype(&::freeifaddrs)> list(raw_list, &::freeifaddrs);
     std::string address;
-    for (auto* item = list; item; item = item->ifa_next) {
+    for (auto* item = list.get(); item; item = item->ifa_next) {
         if (!item->ifa_addr || item->ifa_addr->sa_family != AF_INET || std::string_view(item->ifa_name) != "wlan0") continue;
-        char buffer[INET_ADDRSTRLEN]{};
+        std::array<char, INET_ADDRSTRLEN> buffer{};
         auto* addr = reinterpret_cast<sockaddr_in*>(item->ifa_addr);
-        if (::inet_ntop(AF_INET, &addr->sin_addr, buffer, sizeof(buffer))) address = buffer;
+        if (::inet_ntop(AF_INET, &addr->sin_addr, buffer.data(), buffer.size())) address = buffer.data();
         break;
     }
-    ::freeifaddrs(list);
     return address;
 }
 
@@ -276,15 +298,16 @@ std::string timestamp_name(std::string_view extension) {
     const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
     std::tm local{};
     localtime_r(&now, &local);
-    char buffer[32]{};
-    std::strftime(buffer, sizeof(buffer), "%Y%m%d-%H%M%S", &local);
-    return std::string(buffer) + std::string(extension);
+    return std::format("{:04}{:02}{:02}-{:02}{:02}{:02}{}", local.tm_year + 1900, local.tm_mon + 1,
+                       local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec, extension);
 }
 
-pid_t spawn_logged(const std::vector<std::string>& arguments, const char* log_path) {
+pid_t spawn_logged(std::span<const std::string> arguments, const char* log_path) {
     std::vector<char*> argv;
     argv.reserve(arguments.size() + 1);
-    for (const auto& argument : arguments) argv.push_back(const_cast<char*>(argument.c_str()));
+    std::ranges::transform(arguments, std::back_inserter(argv), [](const auto& argument) {
+        return const_cast<char*>(argument.c_str()); // POSIX spawn's argv interface is not const-correct.
+    });
     argv.push_back(nullptr);
 
     posix_spawn_file_actions_t actions;
@@ -299,8 +322,8 @@ pid_t spawn_logged(const std::vector<std::string>& arguments, const char* log_pa
     return error == 0 ? child : -1;
 }
 
-bool run_command(const std::vector<std::string>& arguments, const char* log_path, int timeout_seconds = 0) {
-    const pid_t child = spawn_logged(arguments, log_path);
+bool run_command(std::initializer_list<std::string> arguments, const char* log_path, int timeout_seconds = 0) {
+    const pid_t child = spawn_logged(std::span<const std::string>(arguments.begin(), arguments.size()), log_path);
     if (child < 0) return false;
     const auto deadline = timeout_seconds > 0 ? std::chrono::steady_clock::now() + std::chrono::seconds(timeout_seconds)
                                                : std::chrono::steady_clock::time_point::max();
@@ -329,7 +352,7 @@ void start_preview() {
 }
 
 pid_t start_recording_process(const std::vector<std::string>& arguments) {
-    return spawn_logged(arguments, capture_log.data());
+    return spawn_logged(std::span<const std::string>(arguments), capture_log.data());
 }
 
 bool process_exited(pid_t child) {
@@ -338,17 +361,16 @@ bool process_exited(pid_t child) {
 }
 
 void respond_files(httplib::Response& response) {
-    std::ostringstream json;
-    json << "{\"files\":[";
+    std::string json = R"({"files":[)";
     bool first = true;
     for (const auto& item : list_media()) {
-        if (!first) json << ',';
+        if (!first) json.push_back(',');
         first = false;
-        json << "{\"name\":\"" << json_escape(item.name) << "\",\"kind\":\"" << item.kind
-             << "\",\"bytes\":" << item.bytes << ",\"time\":\"" << format_time(item.modified) << "\"}";
+        json += std::format(R"({{"name":"{}","kind":"{}","bytes":{},"time":"{}"}})",
+                            json_escape(item.name), item.kind, item.bytes, format_time(item.modified));
     }
-    json << "]}";
-    send_json(response, json.str());
+    json += "]}";
+    send_json(response, std::move(json));
 }
 
 void serve_file(const httplib::Request& request, httplib::Response& response) {
@@ -360,7 +382,7 @@ void serve_file(const httplib::Request& request, httplib::Response& response) {
     const auto size = fs::file_size(path, ec);
     if (ec) { response.status = 404; return; }
     const std::string type = name.ends_with(".jpg") || name.ends_with(".jpeg") ? "image/jpeg" : "application/octet-stream";
-    response.set_header("Content-Disposition", "inline; filename=\"" + name + "\"");
+    response.set_header("Content-Disposition", std::format("inline; filename=\"{}\"", name));
     response.set_header("Cache-Control", "private, max-age=60");
     response.set_content_provider(size, type,
         [path, size](std::size_t offset, std::size_t length, httplib::DataSink& sink) {
@@ -381,9 +403,16 @@ void serve_file(const httplib::Request& request, httplib::Response& response) {
 }
 
 std::string requested_delete_name(const std::string& body) {
-    static const std::regex name_pattern(R"JSON("name"\s*:\s*"([A-Za-z0-9_.-]+\.(?:jpg|jpeg|h264))")JSON", std::regex::icase);
-    std::smatch match;
-    return std::regex_search(body, match, name_pattern) ? match[1].str() : std::string{};
+    const auto key = body.find(R"("name")");
+    if (key == std::string::npos) return {};
+    const auto colon = body.find(':', key + 6);
+    if (colon == std::string::npos) return {};
+    const auto opening_quote = body.find('"', colon + 1);
+    if (opening_quote == std::string::npos) return {};
+    const auto closing_quote = body.find('"', opening_quote + 1);
+    if (closing_quote == std::string::npos) return {};
+    const auto name = body.substr(opening_quote + 1, closing_quote - opening_quote - 1);
+    return valid_name(name) ? name : std::string{};
 }
 
 std::string error_body_from_log(std::string message) {
@@ -401,7 +430,7 @@ void create_password_file() {
         throw std::runtime_error("unable to generate web password");
     }
     ::close(fd);
-    static constexpr char alphabet[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
+    static constexpr std::string_view alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
     std::string password;
     std::uint32_t buffer = 0;
     int bits = 0;
@@ -427,7 +456,7 @@ void create_password_file() {
     }
     ::fchmod(out, 0600);
     ::close(out);
-    std::cout << "Created web password. Read it on UART with: camera-web-password\n";
+    std::println("Created web password. Read it on UART with: camera-web-password");
 }
 
 void route_get(httplib::Server& server) {
@@ -441,11 +470,8 @@ void route_get(httplib::Server& server) {
         const auto storage = storage_info();
         const bool active = recording_is_active();
         const auto percent = storage.total ? (100 * storage.used + storage.total / 2) / storage.total : 0;
-        std::ostringstream json;
-        json << "{\"ip\":\"" << json_escape(local_ip()) << "\",\"recording\":" << (active ? "true" : "false")
-             << ",\"free_bytes\":" << storage.free << ",\"used_bytes\":" << storage.used
-             << ",\"used_percent\":" << percent << '}';
-        send_json(res, json.str());
+        send_json(res, std::format(R"({{"ip":"{}","recording":{},"free_bytes":{},"used_bytes":{},"used_percent":{}}})",
+                                   json_escape(local_ip()), active, storage.free, storage.used, percent));
     });
     server.Get("/api/files", [](const auto& req, auto& res) {
         if (!require_auth(req, res)) return;
@@ -475,7 +501,7 @@ void route_post(httplib::Server& server) {
             if (!fs::remove(fs::path(media_dir) / name, ec) || ec) {
                 send_json(res, json_error("file not found"), 404); return;
             }
-            send_json(res, "{\"message\":\"Deleted " + json_escape(name) + "\"}");
+            send_json(res, std::format(R"({{"message":"Deleted {}"}})", json_escape(name)));
             return;
         }
 
@@ -495,7 +521,7 @@ void route_post(httplib::Server& server) {
                 fs::remove(output, ec);
                 send_json(res, error_body_from_log("photo capture failed"), 500);
             } else {
-                send_json(res, "{\"message\":\"Photo saved: " + name + "\",\"name\":\"" + name + "\"}");
+                send_json(res, std::format(R"({{"message":"Photo saved: {}","name":"{}"}})", name, name));
             }
             return;
         }
@@ -535,7 +561,7 @@ void route_post(httplib::Server& server) {
                 set_recording(-1, {}); start_preview();
                 send_json(res, error_body_from_log("video encoder stopped after warm-up"), 500); return;
             }
-            send_json(res, "{\"message\":\"Recording 1080p video\"}");
+            send_json(res, R"({"message":"Recording 1080p video"})");
             return;
         }
 
@@ -564,7 +590,8 @@ void route_post(httplib::Server& server) {
             }
             set_recording(-1, {});
             start_preview();
-            send_json(res, "{\"message\":\"Video saved: " + json_escape(fs::path(output).filename().string()) + "\"}");
+            send_json(res, std::format(R"({{"message":"Video saved: {}"}})",
+                                       json_escape(fs::path(output).filename().string())));
             return;
         }
 
@@ -583,13 +610,13 @@ int main() {
         server.set_payload_max_length(4096);
         route_get(server);
         route_post(server);
-        std::cout << "WiFi Camera gallery listening on port 8080\n" << std::flush;
+        std::println("WiFi Camera gallery listening on port 8080");
         if (!server.listen("0.0.0.0", 8080)) {
-            std::cerr << "Could not listen on port 8080\n";
+            std::println(stderr, "Could not listen on port 8080");
             return 1;
         }
     } catch (const std::exception& error) {
-        std::cerr << "camera-web: " << error.what() << '\n';
+        std::println(stderr, "camera-web: {}", error.what());
         return 1;
     }
     return 0;
