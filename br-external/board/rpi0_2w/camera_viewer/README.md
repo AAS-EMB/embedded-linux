@@ -2,6 +2,16 @@
 
 A standalone Buildroot profile that shows a live OV5647 camera preview on the SPI ILI9488 display. Its display and camera configuration is maintained independently from the drawing tablet profile.
 
+## Project photos
+
+The local gallery provides photo capture, video recording, and downloads over Wi-Fi:
+
+![WiFi Camera web gallery](../../../../docs/images/camera-viewer-web.jpg)
+
+The OV5647 camera and ILI9488 display connected to the Raspberry Pi Zero 2 W:
+
+![Camera-viewer hardware setup](../../../../docs/images/camera-viewer-hardware.jpg)
+
 ## Camera interface
 
 Yes. The OV5647 sends image data to the Raspberry Pi through a two-lane MIPI CSI-2 connection. The camera sensor is configured over I²C; it does not use SPI for image frames. The Zero 2 W has a smaller CSI connector than the standard camera ribbon, so use the matching 22-pin-to-15-pin cable/adapter for the module.
@@ -85,6 +95,8 @@ If the camera is not detected, power off before reseating the ribbon cable and v
 Video startup opens `rpicam-vid` in a paused state, waits five seconds for sensor startup and automatic controls to settle, then sends `SIGUSR1` to begin writing frames. The camera stays open throughout that delay, which prevents a second initialization from reintroducing the startup frames into the saved file.
 
 `src/camera-wifi.cpp` implements the `camera-wifi configure|status|restart` console command. It hides password input with terminal settings, derives the WPA2 key with PBKDF2-HMAC-SHA1, and writes the SSID and key as hexadecimal values to `/data/wpa_supplicant.conf`. The crypto functions implement SHA-1, HMAC-SHA1, and the 4096-iteration PBKDF2 derivation without relying on Python's optional crypto modules.
+
+Both applications use C++23 formatting and output (`std::format`, `std::print`, `std::println`), standard ranges for sequence processing, and `std::array`/`std::span` for fixed-size data. Raw pointers remain at POSIX API boundaries such as `posix_spawn`.
 
 The Buildroot package in `br-external/package/camera-viewer/` cross-compiles both programs as C++23 binaries and installs them into `/usr/bin`. `cpp-httplib` supplies the small header-only HTTP server. The remaining shell scripts handle boot service control and the framebuffer preview. Buildroot still includes Python for libcamera's build/runtime dependencies; the camera viewer itself no longer runs Python scripts.
 
