@@ -18,7 +18,7 @@ To capture a full-resolution JPEG and show it on the display, run `camera-photo`
 
 ## Wi-Fi gallery and local storage
 
-The camera can join an existing 2.4 GHz Wi-Fi network and serve a private local gallery on port 8080. The gallery can capture full-resolution JPEG photos, start/stop 1080p H.264 recording, preview photos, download originals, and delete files. Browser access uses HTTP Basic authentication; the username is `camera`, and the first-boot password is generated locally rather than embedded in the image.
+The camera can join an existing 2.4 GHz Wi-Fi network and serve a private local gallery on port 8080. The gallery can capture full-resolution JPEG photos, start/stop 1080p H.264 recording, preview photos, download originals, and delete files. Browser access uses HTTP Basic authentication; the username is `camera`, and the first-boot password is generated locally rather than embedded in the image. The gallery server and Wi-Fi provisioning utility are C++23 applications.
 
 After boot, configure Wi-Fi from the UART shell:
 
@@ -81,6 +81,16 @@ rpicam-hello --list-cameras
 
 If the camera is not detected, power off before reseating the ribbon cable and verify that its contacts face the correct direction at both connectors.
 
+## C++23 applications
+
+`src/camera-web.cpp` is the HTTP gallery and camera-control server. It serves the page and JSON API, checks HTTP Basic credentials, lists/downloads/deletes media, reports Wi-Fi and storage status, and manages photo/video processes. `cpp-httplib` handles HTTP connections; the application code handles routes and camera-specific behavior. A mutex serializes camera operations so a photo, recording start/stop, or preview restart cannot overlap another camera operation.
+
+Video startup opens `rpicam-vid` in a paused state, waits five seconds for sensor startup and automatic controls to settle, then sends `SIGUSR1` to begin writing frames. The camera stays open throughout that delay, which prevents a second initialization from reintroducing the startup frames into the saved file.
+
+`src/camera-wifi.cpp` implements the `camera-wifi configure|status|restart` console command. It hides password input with terminal settings, derives the WPA2 key with PBKDF2-HMAC-SHA1, and writes the SSID and key as hexadecimal values to `/data/wpa_supplicant.conf`. The crypto functions implement SHA-1, HMAC-SHA1, and the 4096-iteration PBKDF2 derivation without relying on Python's optional crypto modules.
+
+The Buildroot package in `br-external/package/camera-viewer/` cross-compiles both programs as C++23 binaries and installs them into `/usr/bin`. `cpp-httplib` supplies the small header-only HTTP server. The remaining shell scripts handle boot service control and the framebuffer preview. Buildroot still includes Python for libcamera's build/runtime dependencies; the camera viewer itself no longer runs Python scripts.
+
 ## Profile files
 
 - `boot/config.txt` enables SPI/KMS, loads `ili9488`, and selects the `ov5647` camera overlay.
@@ -88,8 +98,9 @@ If the camera is not detected, power off before reseating the ribbon cable and v
 - `rootfs-overlay/lib/firmware/ili9488.txt` initializes the ILI9488 through `panel-mipi-dbi-spi`.
 - `rootfs-overlay/usr/bin/camera-viewer` sets the capture options and enables the framebuffer preview backend.
 - `rootfs-overlay/usr/bin/camera-photo` captures a full-resolution JPEG and displays it with `fbv`.
-- `rootfs-overlay/usr/bin/camera-web` serves the authenticated gallery and controls photo/video capture.
-- `rootfs-overlay/usr/bin/camera-wifi` provisions the local Wi-Fi connection from the UART shell.
+- `src/camera-web.cpp` implements the authenticated gallery and photo/video controls.
+- `src/camera-wifi.cpp` implements Wi-Fi provisioning and WPA2 key derivation.
+- `package/camera-viewer/` cross-compiles the C++23 programs for the target.
 - `rootfs-overlay/etc/init.d/S40camera-wifi` connects to the configured network during boot.
 - `rootfs-overlay/etc/init.d/S98camera-web` starts the gallery service.
 - `rootfs-overlay/etc/init.d/S99camera-viewer` starts the preview at boot.

@@ -8,7 +8,7 @@ case "$1" in
     start)
         mkdir -p /data/media /var/log /var/run
         touch "$LOG"
-        start-stop-daemon -S -b -m -p "$PIDFILE" -x /usr/bin/python3 -- "$APP" >>"$LOG" 2>&1
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$APP" >>"$LOG" 2>&1
         ;;
     stop)
         if [ -f "$PIDFILE" ]; then

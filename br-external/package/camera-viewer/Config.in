@@ -1,0 +1,12 @@
+config BR2_PACKAGE_CAMERA_VIEWER
+	bool "camera-viewer"
+	depends on BR2_INSTALL_LIBSTDCPP
+	depends on BR2_USE_WCHAR
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_CPP_HTTPLIB
+	help
+	  C++23 camera gallery server and Wi-Fi provisioning utility for the
+	  Raspberry Pi Zero 2 W camera-viewer profile.
+
+comment "camera-viewer needs a C++ toolchain with wchar and threads"
+	depends on !BR2_INSTALL_LIBSTDCPP || !BR2_USE_WCHAR || !BR2_TOOLCHAIN_HAS_THREADS
