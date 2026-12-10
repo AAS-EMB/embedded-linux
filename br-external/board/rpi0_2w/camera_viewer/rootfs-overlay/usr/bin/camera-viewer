@@ -30,5 +30,5 @@ exec /usr/bin/rpicam-hello \
     --mode 2592:1944:10:P \
     --width 480 \
     --height 320 \
-    --framerate 4 \
+    --framerate 8 \
     "$@"

@@ -1,6 +1,6 @@
 # Raspberry Pi Zero 2 W — camera_viewer
 
-A standalone Buildroot profile that shows a live OV5647 camera preview on the SPI ILI9488 display. It reuses the known-good ILI9488 panel setup from `fb_painter` and keeps camera support separate from the drawing tablet image.
+A standalone Buildroot profile that shows a live OV5647 camera preview on the SPI ILI9488 display. Its display and camera configuration is maintained independently from the drawing tablet profile.
 
 ## Camera interface
 
@@ -10,11 +10,9 @@ This profile selects the OV5647 device-tree overlay explicitly. The Linux camera
 
 ## Display and camera preview
 
-The panel stays on SPI0 CE0 with the same GPIO, firmware commands, landscape orientation, DRM/KMS setup, and 480 × 320 mode as the working `fb_painter` profile. The kernel ignores the firmware's HDMI simple framebuffer so the ILI9488 is exposed as `/dev/fb0`.
+The panel stays on SPI0 CE0 at 480 × 320 in landscape orientation. The kernel ignores the firmware's HDMI simple framebuffer so the ILI9488 is exposed as `/dev/fb0`. The SPI device is capped at 42 MHz; this exceeds the panel's documented 40 MHz maximum, and the Raspberry Pi controller may select a different actual clock due to its discrete divider.
 
-At boot, `S99camera-viewer` waits for the ILI9488 to appear as `/dev/fb0`, then starts `rpicam-hello` using the OV5647's full 2592 × 1944 sensor mode and scales the ISP preview to the panel's 480 × 320 framebuffer at 4 fps. Sensor resolution and display resolution are separate: the 5 MP sensor mode gives the ISP more source detail, but the panel can show at most 153,600 pixels. Each 24-bit panel frame is about 450 KiB, and SPI transfer overhead limits refresh rate; 4 fps favors stable updates over a nominally faster stream that can tear or flash.
-
-To capture a full-resolution JPEG and show it on the display, run `camera-photo` from the UART console. It uses the Zero Shutter Lag stream path that was confirmed to produce valid full-resolution photos. The photo is saved as `/root/ov5647.jpg` by default; pass a different output path as the first argument. The viewer scales the image to fit the 480 × 320 panel. Press `q` to return to the live camera preview.
+At boot, `S99camera-viewer` waits for the ILI9488 to appear as `/dev/fb0`, then starts `rpicam-hello` using the OV5647's full 2592 × 1944 sensor mode and scales the ISP preview to the panel's 480 × 320 framebuffer at 8 fps. Sensor resolution and display resolution are separate: the 5 MP sensor mode gives the ISP more source detail, but the panel can show at most 153,600 pixels. Each 24-bit panel frame is about 450 KiB. At 42 MHz, a full frame needs at least 88 ms on SPI (about 11.4 fps before overhead); the actual limit depends on the controller's SPI clock divider and display-update overhead.
 
 ## Wi-Fi gallery and local storage
 
@@ -59,7 +57,6 @@ The camera viewer starts automatically at boot. Its startup output is written to
 /etc/init.d/S99camera-viewer start
 /etc/init.d/S99camera-viewer stop
 /etc/init.d/S99camera-viewer restart
-camera-photo [output.jpg]
 ```
 
 Only one process can own the camera pipeline at a time. Stop the automatic preview before starting a separate `rpicam-hello`, `rpicam-still`, or `rpicam-vid` command; restart the service afterwards to restore the preview. The web controls handle this stop/start sequence automatically.
@@ -97,7 +94,6 @@ The Buildroot package in `br-external/package/camera-viewer/` cross-compiles bot
 - `dts/ili9488.dtso` describes the SPI panel and GPIOs.
 - `rootfs-overlay/lib/firmware/ili9488.txt` initializes the ILI9488 through `panel-mipi-dbi-spi`.
 - `rootfs-overlay/usr/bin/camera-viewer` sets the capture options and enables the framebuffer preview backend.
-- `rootfs-overlay/usr/bin/camera-photo` captures a full-resolution JPEG and displays it with `fbv`.
 - `src/camera-web.cpp` implements the authenticated gallery and photo/video controls.
 - `src/camera-wifi.cpp` implements Wi-Fi provisioning and WPA2 key derivation.
 - `package/camera-viewer/` cross-compiles the C++23 programs for the target.
@@ -105,7 +101,6 @@ The Buildroot package in `br-external/package/camera-viewer/` cross-compiles bot
 - `rootfs-overlay/etc/init.d/S98camera-web` starts the gallery service.
 - `rootfs-overlay/etc/init.d/S99camera-viewer` starts the preview at boot.
 - `patches/libcamera-apps/` adds the SPI framebuffer preview path to Buildroot's `rpicam-apps` package.
-- Buildroot's `fbv` package decodes JPEGs directly to `/dev/fb0`.
 - `linux.fragment` enables the ILI9488, Unicam, OV5647, VC4 ISP, and CMA support.
 - `../../../configs/rpi0_2w_camera_viewer_defconfig` selects the kernel and Buildroot packages.
 
