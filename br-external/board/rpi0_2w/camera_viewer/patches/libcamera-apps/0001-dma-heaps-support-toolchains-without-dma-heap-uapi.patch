@@ -1,0 +1,26 @@
+From: Embedded Linux profile <noreply@example.com>
+Subject: [PATCH] dma-heaps: support toolchains without the dma-heap UAPI header
+
+External toolchains may omit linux/dma-heap.h while the target kernel provides
+the dma-heap API. Provide the stable UAPI declarations as a fallback.
+
+--- a/core/dma_heaps.cpp
++++ b/core/dma_heaps.cpp
+@@ -12 +12,16 @@
+-#include <linux/dma-heap.h>
++#if __has_include(<linux/dma-heap.h>)
++#include <linux/dma-heap.h>
++#else
++#include <linux/ioctl.h>
++#include <linux/types.h>
++
++struct dma_heap_allocation_data {
++	__u64 len;
++	__u32 fd;
++	__u32 fd_flags;
++	__u64 heap_flags;
++};
++
++#define DMA_HEAP_IOC_MAGIC 'H'
++#define DMA_HEAP_IOCTL_ALLOC _IOWR(DMA_HEAP_IOC_MAGIC, 0x0, struct dma_heap_allocation_data)
++#endif

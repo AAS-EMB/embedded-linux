@@ -1,0 +1,20 @@
+start_file=start.elf
+fixup_file=fixup.dat
+kernel=zImage
+
+disable_overscan=1
+gpu_mem_256=100
+gpu_mem_512=100
+gpu_mem_1024=100
+
+# Enable the legacy UART console used for debugging.
+dtoverlay=miniuart-bt
+
+# KMS display, SPI-connected ILI9488, and the known OV5647 CSI camera.
+dtoverlay=vc4-kms-v3d
+max_framebuffers=2
+dtparam=spi=on
+dtoverlay=ili9488
+camera_auto_detect=1
+dtoverlay=unicam-upstream
+dtoverlay=ov5647

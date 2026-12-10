@@ -23,11 +23,12 @@ if [ -z "${BOARD}" ] || [ -z "${PROJECT}" ]; then
     echo "Usage: $0 <board> <project> [make-target]"
     echo ""
     echo "  Boards:   rpi0_2w"
-    echo "  Projects: base, fb_painter"
+    echo "  Projects: base, fb_painter, camera_viewer"
     echo ""
     echo "  Examples:"
     echo "    $0 rpi0_2w base"
     echo "    $0 rpi0_2w fb_painter"
+    echo "    $0 rpi0_2w camera_viewer"
     echo "    $0 rpi0_2w fb_painter menuconfig"
     echo "    $0 rpi0_2w fb_painter python-fb-painter-rebuild"
     exit 1
@@ -77,12 +78,16 @@ make -C "${BR_DIR}" \
 #
 # Locate Linux build dir
 #
-LINUX_BUILD_DIR=$(
-    find "${OUT_DIR}/build" \
-        -maxdepth 1 \
-        -type d \
-        -name "linux-*"
-)
+LINUX_BUILD_DIR=""
+for candidate in "${OUT_DIR}/build"/linux-*; do
+    [ -d "${candidate}" ] || continue
+    # linux-patch extracts and patches the source, but linux-configure has not
+    # run yet, so a .config file is not expected at this point.
+    if [ -f "${candidate}/Makefile" ] && [ -d "${candidate}/arch" ]; then
+        LINUX_BUILD_DIR="${candidate}"
+        break
+    fi
+done
 
 if [ -z "${LINUX_BUILD_DIR}" ]; then
     echo "[build] ERROR: Linux build directory not found"
@@ -97,8 +102,12 @@ echo "  ${LINUX_BUILD_DIR}"
 if compgen -G "${PROFILE_DIR}/dts/*.dtso" > /dev/null; then
     DTC="${OUT_DIR}/host/bin/dtc"
     if [ ! -x "${DTC}" ]; then
-        echo "[build] ERROR: dtc not found at ${DTC}"
-        exit 1
+        echo "[build] Building host dtc"
+        make -C "${BR_DIR}" \
+            BR2_EXTERNAL="${EXT_DIR}" \
+            BR2_DL_DIR="${DL_DIR}" \
+            O="${OUT_DIR}" \
+            host-dtc
     fi
     mkdir -p "${OUT_DIR}/images"
     for overlay in "${PROFILE_DIR}/dts/"*.dtso; do
@@ -136,7 +145,8 @@ fi
 #
 # Main build
 #
-if [ -z "${MAKE_TARGET}" ] || [ "${MAKE_TARGET}" = "all" ]; then
+if [ "${PROJECT}" = "fb_painter" ] && \
+   { [ -z "${MAKE_TARGET}" ] || [ "${MAKE_TARGET}" = "all" ]; }; then
     echo "[build] Refreshing local Python painter package"
     make -C "${BR_DIR}" \
         BR2_EXTERNAL="${EXT_DIR}" \

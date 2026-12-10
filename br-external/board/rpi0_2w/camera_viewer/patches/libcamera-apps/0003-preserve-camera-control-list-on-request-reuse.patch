@@ -1,0 +1,23 @@
+From: Embedded Linux profile <noreply@example.com>
+Subject: [PATCH] rpicam-apps: preserve request control list when re-queueing
+
+libcamera requires each Request control list to stay associated with the
+camera's ControlInfoMap. Replacing the list with the application's generic
+controls list breaks that association and makes queueRequest() reject the
+reused request. Copy individual values into the existing list instead.
+
+--- a/core/rpicam_app.cpp
++++ b/core/rpicam_app.cpp
+@@ -895,6 +895,9 @@ void RPiCamApp::queueRequest(CompletedRequest *completed_request)
+ 	{
+ 		std::lock_guard<std::mutex> lock(control_mutex_);
+-		request->controls() = std::move(controls_);
++		for (const auto &control : controls_)
++			request->controls().set(control.first, control.second);
++
++		controls_.clear();
+ 	}
+ 
+ 	if (camera_->queueRequest(request) < 0)
+-- 
+2.43.0

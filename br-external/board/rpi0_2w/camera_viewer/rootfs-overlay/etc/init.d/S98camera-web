@@ -1,0 +1,29 @@
+#!/bin/sh
+
+APP=/usr/bin/camera-web
+PIDFILE=/var/run/camera-web.pid
+LOG=/var/log/camera-web.log
+
+case "$1" in
+    start)
+        mkdir -p /data/media /var/log /var/run
+        touch "$LOG"
+        start-stop-daemon -S -b -m -p "$PIDFILE" -x "$APP" >>"$LOG" 2>&1
+        ;;
+    stop)
+        if [ -f "$PIDFILE" ]; then
+            start-stop-daemon -K -p "$PIDFILE" 2>/dev/null || true
+            rm -f "$PIDFILE"
+        fi
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac
+
+exit 0

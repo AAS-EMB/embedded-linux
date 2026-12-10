@@ -1,0 +1,228 @@
+From: Embedded Linux profile <noreply@example.com>
+Subject: [PATCH] rpicam-apps: add an SPI framebuffer preview backend
+
+Use the panel-mipi-dbi framebuffer for camera frames instead of the VC4
+DRM device, which is not the SPI-connected ILI9488 display.
+
+--- a/preview/preview.cpp
++++ b/preview/preview.cpp
+@@ -7,8 +7,11 @@
+ 
+ #include "core/options.hpp"
+ 
++#include <cstdlib>
++
+ #include "preview.hpp"
+ 
++Preview *make_fbdev_preview(Options const *options);
+ Preview *make_null_preview(Options const *options);
+ Preview *make_egl_preview(Options const *options);
+ Preview *make_drm_preview(Options const *options);
+@@ -16,6 +19,14 @@
+ 
+ Preview *make_preview(Options const *options)
+ {
++	if (std::getenv("CAMERA_VIEWER_FBDEV"))
++	{
++		Preview *p = make_fbdev_preview(options);
++		if (p)
++			LOG(1, "Made framebuffer preview window");
++		return p;
++	}
++
+ 	if (options->Get().nopreview)
+ 		return make_null_preview(options);
+ #if QT_PRESENT
+--- a/preview/meson.build
++++ b/preview/meson.build
+@@ -1,4 +1,5 @@
+ rpicam_app_src += files([
++    'fbdev_preview.cpp',
+     'null_preview.cpp',
+     'preview.cpp',
+ ])
+--- /dev/null
++++ b/preview/fbdev_preview.cpp
+@@ -0,0 +1,183 @@
++/* SPDX-License-Identifier: BSD-2-Clause */
++/* Small software preview path for SPI framebuffer panels. */
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdlib>
++#include <cstring>
++#include <fstream>
++#include <stdexcept>
++#include <string>
++#include <vector>
++
++#include <fcntl.h>
++#include <linux/fb.h>
++#include <libcamera/formats.h>
++#include <sys/ioctl.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include "core/options.hpp"
++#include "preview.hpp"
++
++namespace
++{
++std::string framebufferDevice()
++{
++	if (const char *device = std::getenv("CAMERA_VIEWER_FB"))
++		return device;
++
++	for (unsigned int index = 0; index < 8; ++index)
++	{
++		std::string namePath = "/sys/class/graphics/fb" + std::to_string(index) + "/name";
++		std::ifstream nameFile(namePath);
++		std::string name;
++		if (nameFile && std::getline(nameFile, name) &&
++			(name.find("mipi-dbi") != std::string::npos || name.find("ili9488") != std::string::npos))
++			return "/dev/fb" + std::to_string(index);
++	}
++
++	return "/dev/fb0";
++}
++
++unsigned int component(unsigned int value, fb_bitfield const &field)
++{
++	if (!field.length)
++		return 0;
++	unsigned int max = field.length >= 32 ? 0xffffffffu : (1u << field.length) - 1;
++	return ((value * max + 127) / 255) << field.offset;
++}
++
++unsigned char clamp(int value)
++{
++	return static_cast<unsigned char>(std::max(0, std::min(value, 255)));
++}
++}
++
++class FbdevPreview : public Preview
++{
++public:
++	explicit FbdevPreview(Options const *options)
++		: Preview(options), fd_(-1), pixels_(MAP_FAILED), size_(0)
++	{
++		std::string device = framebufferDevice();
++		fd_ = open(device.c_str(), O_RDWR | O_CLOEXEC);
++		if (fd_ < 0)
++			throw std::runtime_error("cannot open framebuffer " + device);
++
++		if (ioctl(fd_, FBIOGET_FSCREENINFO, &fixed_) < 0 || ioctl(fd_, FBIOGET_VSCREENINFO, &variable_) < 0)
++			throw std::runtime_error("cannot read framebuffer information from " + device);
++
++		if (variable_.xres == 0 || variable_.yres == 0 ||
++			(variable_.bits_per_pixel != 16 && variable_.bits_per_pixel != 24 && variable_.bits_per_pixel != 32))
++			throw std::runtime_error("unsupported framebuffer geometry or pixel format on " + device);
++
++		size_ = fixed_.smem_len;
++		pixels_ = mmap(nullptr, size_, PROT_READ | PROT_WRITE, MAP_SHARED, fd_, 0);
++		if (pixels_ == MAP_FAILED)
++			throw std::runtime_error("cannot map framebuffer " + device);
++
++		width_ = variable_.xres;
++		height_ = variable_.yres;
++		clear();
++		LOG(1, "Framebuffer preview uses " << device << " (" << width_ << "x" << height_ << ", "
++			<< variable_.bits_per_pixel << " bpp)");
++	}
++
++	~FbdevPreview() override
++	{
++		if (pixels_ != MAP_FAILED)
++			munmap(pixels_, size_);
++		if (fd_ >= 0)
++			close(fd_);
++	}
++
++	void MaxImageSize(unsigned int &width, unsigned int &height) const override
++	{
++		width = width_;
++		height = height_;
++	}
++
++	void Show(int fd, libcamera::Span<uint8_t> span, StreamInfo const &info) override
++	{
++		if (info.pixel_format != libcamera::formats::YUV420 || info.width == 0 || info.height == 0)
++			throw std::runtime_error("framebuffer preview expects YUV420 frames");
++
++		unsigned int chromaStride = info.stride / 2;
++		size_t ySize = static_cast<size_t>(info.stride) * info.height;
++		size_t chromaSize = static_cast<size_t>(chromaStride) * (info.height / 2);
++		if (span.size() < ySize + 2 * chromaSize)
++			throw std::runtime_error("short YUV420 camera frame");
++
++		uint8_t const *yPlane = span.data();
++		uint8_t const *uPlane = yPlane + ySize;
++		uint8_t const *vPlane = uPlane + chromaSize;
++
++		unsigned int drawWidth = width_;
++		unsigned int drawHeight = height_;
++		if (static_cast<uint64_t>(info.width) * height_ > static_cast<uint64_t>(width_) * info.height)
++			drawWidth = static_cast<uint64_t>(height_) * info.width / info.height;
++		else
++			drawHeight = static_cast<uint64_t>(width_) * info.height / info.width;
++		unsigned int xOffset = (width_ - drawWidth) / 2;
++		unsigned int yOffset = (height_ - drawHeight) / 2;
++		unsigned int bytesPerPixel = variable_.bits_per_pixel / 8;
++		unsigned int xView = variable_.xoffset;
++		unsigned int yView = variable_.yoffset;
++
++		for (unsigned int y = 0; y < drawHeight; ++y)
++		{
++			unsigned int sourceY = static_cast<uint64_t>(y) * info.height / drawHeight;
++			uint8_t const *yRow = yPlane + static_cast<size_t>(sourceY) * info.stride;
++			uint8_t const *uRow = uPlane + static_cast<size_t>(sourceY / 2) * chromaStride;
++			uint8_t const *vRow = vPlane + static_cast<size_t>(sourceY / 2) * chromaStride;
++			for (unsigned int x = 0; x < drawWidth; ++x)
++			{
++				unsigned int sourceX = static_cast<uint64_t>(x) * info.width / drawWidth;
++				int luma = yRow[sourceX];
++				int d = static_cast<int>(uRow[sourceX / 2]) - 128;
++				int e = static_cast<int>(vRow[sourceX / 2]) - 128;
++				/* libcamera reports the preview stream as YUV420/sYCC (full range). */
++				unsigned int pixel = component(clamp(luma + ((359 * e) >> 8)), variable_.red) |
++					component(clamp(luma - ((88 * d + 183 * e) >> 8)), variable_.green) |
++					component(clamp(luma + ((454 * d) >> 8)), variable_.blue) |
++					component(255, variable_.transp);
++				size_t offset = static_cast<size_t>(y + yOffset + yView) * fixed_.line_length +
++					static_cast<size_t>(x + xOffset + xView) * bytesPerPixel;
++				if (offset + bytesPerPixel > size_)
++					continue;
++				std::memcpy(static_cast<uint8_t *>(pixels_) + offset, &pixel, bytesPerPixel);
++			}
++		}
++
++		if (done_callback_)
++			done_callback_(fd);
++	}
++
++	void Reset() override
++	{
++		clear();
++	}
++
++private:
++	void clear()
++	{
++		if (pixels_ == MAP_FAILED)
++			return;
++		std::memset(pixels_, 0, std::min<size_t>(size_, fixed_.line_length * (height_ + variable_.yoffset)));
++	}
++
++	int fd_;
++	void *pixels_;
++	size_t size_;
++	unsigned int width_ = 0;
++	unsigned int height_ = 0;
++	fb_fix_screeninfo fixed_ = {};
++	fb_var_screeninfo variable_ = {};
++};
++
++Preview *make_fbdev_preview(Options const *options)
++{
++	return new FbdevPreview(options);
++}
