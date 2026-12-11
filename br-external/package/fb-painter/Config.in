@@ -1,7 +1,5 @@
-config BR2_PACKAGE_PYTHON_FB_PAINTER
-    bool "python-fb-painter"
-    depends on BR2_PACKAGE_PYTHON3
-    select BR2_PACKAGE_PYTHON_NUMPY
+config BR2_PACKAGE_FB_PAINTER
+    bool "fb-painter"
     help
       Framebuffer painter with touch input.
       Requires calibrated touch input on /dev/input/event0 and a framebuffer device.

@@ -11,8 +11,7 @@ case "$1" in
         ;;
     stop)
         if [ -f "$PIDFILE" ]; then
-            # The entry point is a Python script, so /proc/PID/exe is Python,
-            # not /usr/bin/fb-painter. Match the PID file only when stopping.
+            # Match the PID file directly to avoid executable-name differences.
             start-stop-daemon -K -p "$PIDFILE" 2>/dev/null || true
             rm -f "$PIDFILE"
         fi

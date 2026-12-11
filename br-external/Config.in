@@ -1,2 +1,2 @@
-source "$BR2_EXTERNAL_EMBEDDED_LAB_PATH/package/python-fb-painter/Config.in"
+source "$BR2_EXTERNAL_EMBEDDED_LAB_PATH/package/fb-painter/Config.in"
 source "$BR2_EXTERNAL_EMBEDDED_LAB_PATH/package/camera-viewer/Config.in"
