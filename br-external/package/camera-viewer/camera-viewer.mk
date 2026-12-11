@@ -3,7 +3,7 @@
 ################################################################################
 
 CAMERA_VIEWER_VERSION = 1.0
-CAMERA_VIEWER_SITE = $(BR2_EXTERNAL_EMBEDDED_LAB_PATH)/board/rpi0_2w/camera_viewer/src
+CAMERA_VIEWER_SITE = $(BR2_EXTERNAL_EMBEDDED_LAB_PATH)/projects/camera-viewer/src
 CAMERA_VIEWER_SITE_METHOD = local
 CAMERA_VIEWER_DEPENDENCIES = cpp-httplib
 

@@ -90,11 +90,13 @@ If the camera is not detected, power off before reseating the ribbon cable and v
 
 ## C++23 applications
 
-`src/camera-web.cpp` is the HTTP gallery and camera-control server. It serves the page and JSON API, checks HTTP Basic credentials, lists/downloads/deletes media, reports Wi-Fi and storage status, and manages photo/video processes. `cpp-httplib` handles HTTP connections; the application code handles routes and camera-specific behavior. A mutex serializes camera operations so a photo, recording start/stop, or preview restart cannot overlap another camera operation.
+`../../../projects/camera-viewer/src/camera-web.cpp` is the HTTP gallery and camera-control server. It serves the page and JSON API, checks HTTP Basic credentials, lists/downloads/deletes media, reports Wi-Fi and storage status, and manages photo/video processes. `cpp-httplib` handles HTTP connections; the application code handles routes and camera-specific behavior. A mutex serializes camera operations so a photo, recording start/stop, or preview restart cannot overlap another camera operation.
+
+File downloads use a C++23 `std::generator` coroutine to yield 64 KiB chunks to the HTTP response sink. This keeps transfer memory bounded while preserving the server's synchronous I/O model.
 
 Video startup opens `rpicam-vid` in a paused state, waits five seconds for sensor startup and automatic controls to settle, then sends `SIGUSR1` to begin writing frames. The camera stays open throughout that delay, which prevents a second initialization from reintroducing the startup frames into the saved file.
 
-`src/camera-wifi.cpp` implements the `camera-wifi configure|status|restart` console command. It hides password input with terminal settings, derives the WPA2 key with PBKDF2-HMAC-SHA1, and writes the SSID and key as hexadecimal values to `/data/wpa_supplicant.conf`. The crypto functions implement SHA-1, HMAC-SHA1, and the 4096-iteration PBKDF2 derivation without relying on Python's optional crypto modules.
+`../../../projects/camera-viewer/src/camera-wifi.cpp` implements the `camera-wifi configure|status|restart` console command. It hides password input with terminal settings, derives the WPA2 key with PBKDF2-HMAC-SHA1, and writes the SSID and key as hexadecimal values to `/data/wpa_supplicant.conf`. The crypto functions implement SHA-1, HMAC-SHA1, and the 4096-iteration PBKDF2 derivation without relying on Python's optional crypto modules.
 
 Both applications use C++23 formatting and output (`std::format`, `std::print`, `std::println`), standard ranges for sequence processing, and `std::array`/`std::span` for fixed-size data. Raw pointers remain at POSIX API boundaries such as `posix_spawn`.
 
@@ -106,8 +108,8 @@ The Buildroot package in `br-external/package/camera-viewer/` cross-compiles bot
 - `dts/ili9488.dtso` describes the SPI panel and GPIOs.
 - `rootfs-overlay/lib/firmware/ili9488.txt` initializes the ILI9488 through `panel-mipi-dbi-spi`.
 - `rootfs-overlay/usr/bin/camera-viewer` sets the capture options and enables the framebuffer preview backend.
-- `src/camera-web.cpp` implements the authenticated gallery and photo/video controls.
-- `src/camera-wifi.cpp` implements Wi-Fi provisioning and WPA2 key derivation.
+- `../../../projects/camera-viewer/src/camera-web.cpp` implements the authenticated gallery and photo/video controls.
+- `../../../projects/camera-viewer/src/camera-wifi.cpp` implements Wi-Fi provisioning and WPA2 key derivation.
 - `package/camera-viewer/` cross-compiles the C++23 programs for the target.
 - `rootfs-overlay/etc/init.d/S40camera-wifi` connects to the configured network during boot.
 - `rootfs-overlay/etc/init.d/S98camera-web` starts the gallery service.

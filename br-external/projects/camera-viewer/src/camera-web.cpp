@@ -6,6 +6,7 @@
 #include <cctype>
 #include <chrono>
 #include <csignal>
+#include <coroutine>
 #include <ctime>
 #include <cstdint>
 #include <cerrno>
@@ -13,6 +14,7 @@
 #include <fstream>
 #include <format>
 #include <functional>
+#include <generator>
 #include <ifaddrs.h>
 #include <initializer_list>
 #include <iterator>
@@ -373,6 +375,21 @@ void respond_files(httplib::Response& response) {
     send_json(response, std::move(json));
 }
 
+std::generator<std::span<const char>> read_chunks(std::istream& input, std::uint64_t remaining) {
+    std::array<char, 64 * 1024> buffer{};
+    while (remaining > 0) {
+        const auto requested = static_cast<std::streamsize>(
+            std::min<std::uint64_t>(buffer.size(), remaining));
+        input.read(buffer.data(), requested);
+        const auto count = input.gcount();
+        if (count <= 0) co_return;
+
+        const auto chunk_size = static_cast<std::size_t>(count);
+        remaining -= chunk_size;
+        co_yield std::span<const char>{buffer.data(), chunk_size};
+    }
+}
+
 void serve_file(const httplib::Request& request, httplib::Response& response) {
     const auto encoded_name = request.matches[1].str();
     const auto name = url_decode(encoded_name);
@@ -389,16 +406,13 @@ void serve_file(const httplib::Request& request, httplib::Response& response) {
             std::ifstream input(path, std::ios::binary);
             if (!input) return false;
             input.seekg(static_cast<std::streamoff>(offset));
-            std::array<char, 64 * 1024> buffer{};
             std::uint64_t remaining = std::min<std::uint64_t>(length, size - std::min<std::uint64_t>(offset, size));
-            while (remaining > 0) {
-                const auto amount = static_cast<std::streamsize>(std::min<std::uint64_t>(buffer.size(), remaining));
-                input.read(buffer.data(), amount);
-                const auto count = input.gcount();
-                if (count <= 0 || !sink.write(buffer.data(), static_cast<std::size_t>(count))) return false;
-                remaining -= static_cast<std::uint64_t>(count);
+            std::uint64_t written = 0;
+            for (const auto chunk : read_chunks(input, remaining)) {
+                if (!sink.write(chunk.data(), chunk.size())) return false;
+                written += chunk.size();
             }
-            return true;
+            return written == remaining;
         });
 }
 
