@@ -56,7 +56,7 @@ Open the device console over UART (115200 8N1) or log in, then run:
 fb-painter-calibrate
 ```
 
-Touch each red target, hold the stylus steady, then release it. After all nine points are captured, the calibration fit is checked and saved, and the drawing application starts automatically. Run the same command to recalibrate; the calibration utility stops the drawing application while it runs.
+Touch each red target in the 3 × 3 grid, hold the stylus steady, then release it. After all nine points are captured, the calibration fit is checked and saved. The painter service starts after calibration completes.
 
 Control the application service with:
 

@@ -7,7 +7,7 @@
 #   bash scripts/build.sh rpi0_2w fb_painter
 #   bash scripts/build.sh rpi0_2w fb_painter menuconfig
 #   bash scripts/build.sh rpi0_2w fb_painter linux-menuconfig
-#   bash scripts/build.sh rpi0_2w fb_painter python-fb-painter-rebuild
+#   bash scripts/build.sh rpi0_2w fb_painter fb-painter-rebuild
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -30,7 +30,7 @@ if [ -z "${BOARD}" ] || [ -z "${PROJECT}" ]; then
     echo "    $0 rpi0_2w fb_painter"
     echo "    $0 rpi0_2w camera_viewer"
     echo "    $0 rpi0_2w fb_painter menuconfig"
-    echo "    $0 rpi0_2w fb_painter python-fb-painter-rebuild"
+    echo "    $0 rpi0_2w fb_painter fb-painter-rebuild"
     exit 1
 fi
 
@@ -147,12 +147,12 @@ fi
 #
 if [ "${PROJECT}" = "fb_painter" ] && \
    { [ -z "${MAKE_TARGET}" ] || [ "${MAKE_TARGET}" = "all" ]; }; then
-    echo "[build] Refreshing local Python painter package"
+    echo "[build] Refreshing local fb-painter package"
     make -C "${BR_DIR}" \
         BR2_EXTERNAL="${EXT_DIR}" \
         BR2_DL_DIR="${DL_DIR}" \
         O="${OUT_DIR}" \
-        python-fb-painter-rebuild
+        fb-painter-rebuild
 fi
 
 echo "[build] board=${BOARD} project=${PROJECT} target=${MAKE_TARGET:-all}"
