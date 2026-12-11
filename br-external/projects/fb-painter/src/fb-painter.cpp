@@ -8,8 +8,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <coroutine>
 #include <fcntl.h>
 #include <format>
+#include <generator>
 #include <linux/input.h>
 #include <print>
 #include <ranges>
@@ -313,74 +315,77 @@ public:
     TouchReader() : device_("/dev/input/event0", O_RDONLY),
                     calibration_(fb_painter::load_calibration()) {}
 
-    [[nodiscard]] bool next_report() {
-        input_event event{};
-        const auto bytes = ::read(device_.get(), &event, sizeof(event));
-        if (bytes != sizeof(event)) {
-            if (bytes < 0 && errno == EINTR) return false;
-            throw std::runtime_error("touch input ended or returned a partial event");
-        }
-        if (event.type == EV_ABS) {
-            if (event.code == ABS_X) raw_x_ = event.value;
-            else if (event.code == ABS_Y) raw_y_ = event.value;
-            else if (event.code == ABS_PRESSURE) pressure_ = event.value;
-        } else if (event.type == EV_KEY && event.code == BTN_TOUCH) {
-            key_available_ = true;
-            key_down_ = event.value != 0;
-        }
-        if (event.type != EV_SYN || event.code != SYN_REPORT) return false;
+    struct State {
+        int x{};
+        int y{};
+        bool touching{};
+    };
 
-        auto point = fb_painter::map_touch({static_cast<double>(raw_x_),
-                                             static_cast<double>(raw_y_)}, calibration_);
-        const bool touching = key_available_ ? key_down_ : pressure_ > 0;
-        if (touching) {
-            if (!was_touching_) {
-                sample_count_ = 0;
-                next_sample_ = 0;
-                contact_ready_ = false;
+    [[nodiscard]] std::generator<State> reports() {
+        while (true) {
+            input_event event{};
+            const auto bytes = ::read(device_.get(), &event, sizeof(event));
+            if (bytes < 0 && errno == EINTR) continue;
+            if (bytes != sizeof(event))
+                throw std::runtime_error("touch input ended or returned a partial event");
+
+            if (event.type == EV_ABS) {
+                if (event.code == ABS_X) raw_x_ = event.value;
+                else if (event.code == ABS_Y) raw_y_ = event.value;
+                else if (event.code == ABS_PRESSURE) pressure_ = event.value;
+            } else if (event.type == EV_KEY && event.code == BTN_TOUCH) {
+                key_available_ = true;
+                key_down_ = event.value != 0;
             }
-            samples_[next_sample_] = point;
-            next_sample_ = (next_sample_ + 1) % samples_.size();
-            sample_count_ = std::min(sample_count_ + 1, samples_.size());
-            if (sample_count_ < samples_.size()) {
-                was_touching_ = true;
-                return false;
-            }
-            std::array<double, 3> xs{}, ys{};
-            for (const auto i : std::views::iota(std::size_t{0}, samples_.size())) {
-                xs[i] = samples_[i].x;
-                ys[i] = samples_[i].y;
-            }
-            std::ranges::sort(xs);
-            std::ranges::sort(ys);
-            const double median_x = xs[1];
-            const double median_y = ys[1];
-            if (!contact_ready_) {
-                filtered_x_ = median_x;
-                filtered_y_ = median_y;
-                contact_ready_ = true;
+            if (event.type != EV_SYN || event.code != SYN_REPORT) continue;
+
+            const auto point = fb_painter::map_touch(
+                {static_cast<double>(raw_x_), static_cast<double>(raw_y_)}, calibration_);
+            const bool touching = key_available_ ? key_down_ : pressure_ > 0;
+            if (touching) {
+                if (!was_touching_) {
+                    sample_count_ = 0;
+                    next_sample_ = 0;
+                    contact_ready_ = false;
+                }
+                samples_[next_sample_] = point;
+                next_sample_ = (next_sample_ + 1) % samples_.size();
+                sample_count_ = std::min(sample_count_ + 1, samples_.size());
+                if (sample_count_ < samples_.size()) {
+                    was_touching_ = true;
+                    continue;
+                }
+                std::array<double, 3> xs{}, ys{};
+                for (const auto i : std::views::iota(std::size_t{0}, samples_.size())) {
+                    xs[i] = samples_[i].x;
+                    ys[i] = samples_[i].y;
+                }
+                std::ranges::sort(xs);
+                std::ranges::sort(ys);
+                const double median_x = xs[1];
+                const double median_y = ys[1];
+                if (!contact_ready_) {
+                    filtered_x_ = median_x;
+                    filtered_y_ = median_y;
+                    contact_ready_ = true;
+                } else {
+                    const double distance = std::hypot(median_x - filtered_x_, median_y - filtered_y_);
+                    const double alpha = std::min(0.92, 0.18 + distance / 24.0);
+                    filtered_x_ += alpha * (median_x - filtered_x_);
+                    filtered_y_ += alpha * (median_y - filtered_y_);
+                }
+                x_ = static_cast<int>(std::lround(filtered_x_));
+                y_ = static_cast<int>(std::lround(filtered_y_));
             } else {
-                const double distance = std::hypot(median_x - filtered_x_, median_y - filtered_y_);
-                const double alpha = std::min(0.92, 0.18 + distance / 24.0);
-                filtered_x_ += alpha * (median_x - filtered_x_);
-                filtered_y_ += alpha * (median_y - filtered_y_);
+                sample_count_ = 0;
+                contact_ready_ = false;
+                x_ = static_cast<int>(std::lround(point.x));
+                y_ = static_cast<int>(std::lround(point.y));
             }
-            x_ = static_cast<int>(std::lround(filtered_x_));
-            y_ = static_cast<int>(std::lround(filtered_y_));
-        } else {
-            sample_count_ = 0;
-            contact_ready_ = false;
-            x_ = static_cast<int>(std::lround(point.x));
-            y_ = static_cast<int>(std::lround(point.y));
+            was_touching_ = touching;
+            co_yield State{x_, y_, touching};
         }
-        was_touching_ = touching;
-        touching_ = touching;
-        return true;
     }
-
-    [[nodiscard]] int x() const { return x_; }
-    [[nodiscard]] int y() const { return y_; }
-    [[nodiscard]] bool touching() const { return touching_; }
 
 private:
     FileDescriptor device_;
@@ -397,7 +402,6 @@ private:
     double filtered_y_{};
     bool key_available_{};
     bool key_down_{};
-    bool touching_{};
     bool was_touching_{};
     bool contact_ready_{};
 };
@@ -416,11 +420,10 @@ int main() {
         int previous_y = 0;
         bool was_touching = false;
 
-        while (true) {
-            if (!touch.next_report()) continue;
-            const int x = touch.x();
-            const int y = touch.y();
-            const bool touching = touch.touching();
+        for (const auto& report : touch.reports()) {
+            const int x = report.x;
+            const int y = report.y;
+            const bool touching = report.touching;
 
             if (touching && !was_touching) {
                 const auto hit = canvas.hit_test(x, y);

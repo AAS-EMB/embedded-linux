@@ -4,6 +4,7 @@ A drawing tablet built with a Raspberry Pi Zero 2 W, a 3.5-inch SPI ILI9488 disp
 
 ## Features
 
+- Native C++23 painter and calibration utility; the image does not need the Python runtime or NumPy.
 - 480 × 320 landscape display with orientation configured through ILI9488 commands.
 - Stylus drawing, an eight-color palette, and three brush sizes.
 - Undo, redo, and clear canvas controls.
@@ -66,7 +67,7 @@ Control the application service with:
 /etc/init.d/S99fb-painter restart
 ```
 
-The service skips startup until `/etc/fb-painter/touch.json` exists. The application uses `/dev/fb0` and `/dev/input/event0`.
+The service skips startup until `/etc/fb-painter/touch.json` exists. The painter scans `/dev/fb0` through `/dev/fb3` for the 480 × 320 panel and reads touch events from `/dev/input/event0`.
 
 ## Hardware result
 
