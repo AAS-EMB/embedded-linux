@@ -5,6 +5,12 @@ dl/
 # Build artifacts
 br-external/output/
 
+# Yocto layer checkouts, downloads, caches and build artifacts
+yocto/layers/
+yocto/output/
+yocto/downloads/
+yocto/sstate-cache/
+
 # CMake
 build-*/
 CMakeCache.txt
