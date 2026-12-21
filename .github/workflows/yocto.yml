@@ -1,0 +1,36 @@
+name: Build Yocto image
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yocto-rpi0-2w-base
+  cancel-in-progress: false
+
+jobs:
+  build-base:
+    name: Raspberry Pi Zero 2 W / base
+    runs-on: [self-hosted, linux, x64, yocto]
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          clean: false
+
+      - name: Build Yocto image
+        run: bash scripts/build-yocto.sh rpi0_2w base
+
+      - name: Upload SD-card image
+        uses: actions/upload-artifact@v4
+        with:
+          name: rpi0-2w-yocto-base
+          path: yocto/output/rpi0_2w/base/tmp/deploy/images/raspberrypi0-2w-64/core-image-base-raspberrypi0-2w-64.rootfs-*.wic.bz2
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
